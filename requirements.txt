@@ -13,5 +13,8 @@ osmnx
 networkx
 matplotlib
 tilemapbase
+folium
+tqdm
 # LightGlue + SuperPoint: install from source  ->  git clone https://github.com/cvg/LightGlue modules/LightGlue && pip install -e modules/LightGlue
 # Optional: faiss-cpu / onnxruntime (CPU backend), lang-sam (building_seg), hloc (NetVLAD)
+websocket-client

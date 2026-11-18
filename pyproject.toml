@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spotter"
+version = "0.1.0"
+description = "Visual localization from geo-referenced building-facade landmarks"
+requires-python = ">=3.10"
+# Dependencies are listed in requirements*.txt (runtime / build); install with: pip install -e . --no-deps
+
+[tool.setuptools.packages.find]
+include = ["spotter*", "experiments*"]

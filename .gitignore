@@ -21,3 +21,5 @@ config/ors_api_key.txt
 config/GSV_api_key.txt
 features/old/
 features/tests/
+.venv-build/
+*.egg-info/

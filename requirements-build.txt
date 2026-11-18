@@ -1,0 +1,14 @@
+# Offline database build (features/scripts/gsv_exploit.py): LangSAM + MapAnything.
+# Use a SEPARATE venv so the runtime env (opencv-python with GUI, light for Jetson) stays clean:
+#
+#   python3 -m venv .venv-build && source .venv-build/bin/activate
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+#   grep -v '^opencv-python$' requirements.txt | grep -v '^#' | pip install -r /dev/stdin
+#   pip install -e modules/LightGlue -e modules/map-anything -e modules/lang_segment_anything
+#   pip install -r requirements-build.txt     # the pins below fix known conflicts
+#
+# modules/map-anything         = https://github.com/facebookresearch/map-anything
+# modules/lang_segment_anything = https://github.com/luca-medeiros/lang-segment-anything
+# modules/Hierarchical-Localization = https://github.com/cvg/Hierarchical-Localization (NetVLAD)
+opencv-python-headless==4.10.0.84   # map-anything pin; do NOT install opencv-python alongside it
+transformers>=4.44,<5               # lang-sam breaks on transformers 5.x (AutoProcessor import)

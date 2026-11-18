@@ -1,28 +1,56 @@
 # Spotter
 
-Visual localization from geo-referenced building-facade landmarks (SuperPoint + LightGlue + PnP),
-usable with or without GPS. Paper: [`features/docs/2608.23290v1.pdf`](features/docs/2608.23290v1.pdf).
+Visual localization from geo-referenced building-facade landmarks (SuperPoint + LightGlue + PnP), usable with or
+without GPS. Paper: [`docs/2608.23290v1.pdf`](docs/2608.23290v1.pdf). Research code; the repo layout follows
+**Fig. 2 of the paper**.
 
-This repo was extracted from `PCPP-IRI/features/` (the navigation pipeline stays there).
-The module documentation is in [`features/README.md`](features/README.md).
-
-## Layout
 ```
-features/   Spotter engine, baselines, datasets, evaluation, scripts   (verbatim from PCPP-IRI)
-core/       geo.py        lat/lon <-> UTM helpers (+ OSM segmentation)
-inout/      utils.py      pkl database / image loading helpers
-viz/        features_viz.py  plotting helpers
-config/     SN16094143.conf  ZED-2i calibration, only needed to read the recorded ZED paper dataset
+spotter/                  the package (pip install -e . --no-deps)
+├── offline/              Fig. 2 top: build the geo-referenced facade database
+│   ├── build.py          orchestrator: sampling -> segmentation -> features -> geo-referencing  (GSV_exploitation)
+│   ├── georef.py         MapAnything depth -> 3D landmarks, altitude optimisation
+│   └── add_netvlad.py    add NetVLAD global descriptors to existing database pickles
+├── online/               Fig. 2 bottom: per-frame localization
+│   ├── engine.py         Spotter: cascaded retrieval -> LightGlue matching -> SQPnP   (to be split, see below)
+│   ├── tracker.py        sequential logic for live use: prior -> engine -> jump gate -> KF -> adaptive radius
+│   ├── runners.py        offline sequence runners (spotter_single_run / spotter_sequential_run)
+│   ├── kalman.py         2D Kalman filter + PnP-quality measurement noise
+│   └── gate.py           jump-gate acceptance test
+├── io/                   frames.py (V4L2 / recorded), gps.py (SensorServer), zed_sequence.py (recorded ZED dataset), utils.py
+├── geo.py geometry.py    UTM / haversine, camera + 3D geometry helpers
+├── metrics.py            APE / recall evaluation          viz.py   plotting helpers
+├── netvlad.py            NetVLAD wrapper (needs modules/Hierarchical-Localization)
+└── paths.py              repo-relative locations (data/, modules/, config/) — nothing depends on the cwd
+apps/                     thin entry points: live.py, build_database.py
+experiments/              paper-only code (not part of the package)
+├── run_zed.py            run Spotter / ZED baselines over the recorded sequences, save trajectories + maps
+├── zed_dataset/          stats, GT annotator, coverage map, track viewer
+├── evaluation/           eval.py (Table II aggregation), report, APE interpolation, trajectory plots
+├── figures/              paper figures
+└── ablations/            grid search, GPS-off experiments
+config/  docs/            ZED calibration (SN16094143.conf) + keys, paper PDF
+data/  modules/           NOT in git: databases + sequences; LightGlue, mapinmeters, Hierarchical-Localization,
+                          map-anything, lang_segment_anything
 ```
-Entry points are run from inside `features/` (paths like `../data/...` are relative to it):
-`cd features && python localization.py`.
 
-## External pieces (not in git)
-`modules/LightGlue`, `modules/lang_segment_anything` (optional), `modules/mapinmeters`,
-`data/` (GSV feature databases, sequences) — see `.gitignore`.
+## Run (from anywhere)
+```bash
+source .venv/bin/activate
+python -m experiments.run_zed                  # Spotter on data/zed/<seq>  (edit MODEL / ZED_SEQ at the top)
+python apps/live.py --help                     # live camera / recorded-sequence replay
+source .venv-build/bin/activate                # offline build env (requirements-build.txt)
+python apps/build_database.py --help
+```
 
-## Status / TODO
-- [x] Extract features module into its own repo (imports verified statically; not yet run end-to-end here)
-- [ ] Re-create the Python env and external modules on this laptop, run a sequence to confirm parity
-- [ ] Replace ZED dependencies (`features/grab_and_play/playback.py`, optional pyzed path in `scripts/ORC_compare.py`; capture script intentionally not migrated) with Viture
-- [ ] Real-time runner
+## Environments
+- `.venv` — runtime: `requirements.txt` (+ `pip install -e . --no-deps`)
+- `.venv-build` — offline DB build: adds MapAnything + LangSAM, see `requirements-build.txt`
+
+## Status
+- [x] Pruned to Spotter + the self-recorded ZED dataset (baselines, ORC/MGL/Mapillary removed; see b8d9868)
+- [x] ZED SDK removed; recorded ZED data is read from CSV + PNG (`spotter/io/zed_sequence.py`)
+- [x] Restructured to the Fig. 2 layout (mechanical move: no function bodies changed)
+- [x] Live runner written (`apps/live.py`) — untested end-to-end
+- [ ] Parity run on a recorded sequence, `gps_on` and `gps_off` (needs `data/`) -> save as golden reference
+- [ ] Split `online/engine.py` into `database/`, `retrieval.py`, `matching.py`, `pose.py`, `engine.py`
+- [ ] Unify `online/runners.py` and `online/tracker.py` into one sequential tracker
