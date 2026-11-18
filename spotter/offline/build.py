@@ -5,6 +5,7 @@ from shapely import MultiLineString
 from pathlib import Path
 from spotter.paths import REPO_ROOT as _REPO_ROOT, DATA
 from spotter.apikeys import get_api_key
+from spotter.offline.osm import osm_retry
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -133,8 +134,8 @@ class GSV_exploitation:
         """
         _gsv_filter = ('["highway"~"motorway|trunk|primary|secondary|tertiary|'
                        'unclassified|residential|service|living_street|road"]')
-        G = ox.graph_from_point((initial_point[0], initial_point[1]), dist=area,
-                                network_type='drive', custom_filter=_gsv_filter)
+        G = osm_retry(ox.graph_from_point, (initial_point[0], initial_point[1]), dist=area,
+                      network_type='drive', custom_filter=_gsv_filter)
         edges = ox.graph_to_gdfs(G, nodes=False, edges=True)
         edges = edges.to_crs(zone)
         
@@ -143,7 +144,7 @@ class GSV_exploitation:
         road_buffer = edges.geometry.buffer(edges['buffer_size'])
         road_area = gpd.GeoSeries(road_buffer, crs=edges.crs)
         
-        buildings = ox.features_from_point(initial_point, tags={"building": True}, dist=area)
+        buildings = osm_retry(ox.features_from_point, initial_point, tags={"building": True}, dist=area)
         buildings = buildings.to_crs(zone)
         # Morphological closing fills enclosed courtyards, then road buffer is
         # subtracted back to restore any narrow streets/pedestrian roads that
@@ -156,7 +157,7 @@ class GSV_exploitation:
         convex_hull = buildings.geometry.union_all().convex_hull
         total_area = gpd.GeoSeries([convex_hull], crs=buildings.crs)
         
-        crossings = ox.features_from_point(initial_point, tags={"highway": "crossing"}, dist=area)
+        crossings = osm_retry(ox.features_from_point, initial_point, tags={"highway": "crossing"}, dist=area)
         crossings = crossings.to_crs(zone)
         crossings = gpd.sjoin(crossings, edges[['geometry', 'buffer_size']], how='left', predicate='intersects')
         crossings['buffer_size'] = crossings['buffer_size'].fillna(5)
@@ -839,7 +840,12 @@ class GSV_exploitation:
         
         if plot_results:
             print(f"   Plots saved to: {plots_dir}")
-        
+
+        # Release LangSAM: the next stage (MapAnything + SuperPoint + NetVLAD) needs the GPU memory.
+        self.langsam = None
+        import gc
+        gc.collect()
+        torch.cuda.empty_cache()
         return
 
     def apply_mask_to_image(self, image: torch.Tensor, mask: np.ndarray) -> torch.Tensor:

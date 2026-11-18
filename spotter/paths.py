@@ -8,6 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA = REPO_ROOT / "data"
 MODULES = REPO_ROOT / "modules"
 CONFIG = REPO_ROOT / "config"
+TMP = REPO_ROOT / "tmp"          # scratch outputs (debug plots, ...); gitignored
 ZED_ROOT = DATA / "zed"
 ZED_CALIBRATION = CONFIG / "SN16094143.conf"
 VITURE_CALIBRATION = CONFIG / "viture_luma_pro.json"

@@ -25,3 +25,4 @@ features/tests/
 .venv-build/
 *.egg-info/
 !config/viture_luma_pro.json
+tmp/

@@ -18,6 +18,7 @@ from spotter.geo import haversine_distance
 from typing import Optional
 from spotter.viz import plot_gsv_graph, plot_osm_localization, plot_osm_with_features
 from spotter.paths import DATA
+from spotter.offline.osm import osm_retry
 from lightglue import SuperPoint, LightGlue, viz2d
 
 
@@ -304,7 +305,7 @@ class Spotter:
             )
 
         print(f"  Fetching OSM road network ...")
-        G_osm = ox.graph_from_point(osm_center, dist=osm_area, network_type='drive')
+        G_osm = osm_retry(ox.graph_from_point, osm_center, dist=osm_area, network_type='drive')
         G_osm_proj = ox.project_graph(G_osm)
         _, osm_edges = ox.graph_to_gdfs(G_osm_proj)
         osm_road_union = osm_edges.geometry.union_all()  # single MultiLineString

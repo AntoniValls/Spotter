@@ -9,6 +9,7 @@ import webbrowser
 
 
 from spotter.geo import latlon_to_utm
+from spotter.paths import TMP
 from spotter.geo import haversine_distance
 from spotter.io.utils import parse_feature_filename
 import cv2
@@ -424,7 +425,8 @@ def plot_gsv_tile(center_lat: float, center_lon: float,
         if matplotlib.get_backend().lower() != 'agg':
             plt.show()
         else:
-            _out = Path(__file__).parent / "gsv_tile_viz.png"
+            TMP.mkdir(exist_ok=True)
+            _out = TMP / "gsv_tile_viz.png"
             plt.savefig(_out, dpi=150, bbox_inches='tight')
             print(f"Plot saved to {_out}")
 
