@@ -63,6 +63,8 @@ class LiveTracker:
         self.K, self.dist, self.frame_hw = K, dist, frame_hw   # frame_hw = (H, W) the K refers to
         self.search_radius_m, self.pnp_margin_m = search_radius_m, pnp_margin_m
         self.use_kf, self.use_road_graph = use_kf, use_road_graph
+        if global_prefilter_k is None and use_kf:     # settings of experiments/run_zed.py
+            global_prefilter_k = {"gps_on": 20, "gps_off": 40}[mode]
         self.global_prefilter_k, self.sigma_q_scale = global_prefilter_k, sigma_q_scale
         self.start_latlon = start_latlon
 
