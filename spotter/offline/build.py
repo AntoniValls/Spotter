@@ -3,7 +3,8 @@ import os, sys
 from pyproj import Proj
 from shapely import MultiLineString
 from pathlib import Path
-from spotter.paths import REPO_ROOT as _REPO_ROOT
+from spotter.paths import REPO_ROOT as _REPO_ROOT, DATA
+from spotter.apikeys import get_api_key
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -40,7 +41,6 @@ The process includes:
     
 class GSV_exploitation:
     def __init__(self, cache_dir):
-        self.api_key = self.read_api_key(base_dir + "/config/GSV_api_key.txt")
         self.cache_dir = cache_dir
         self.osm_data = None
         self.zone_number = None
@@ -50,14 +50,10 @@ class GSV_exploitation:
         # Create cache directory structure
         os.makedirs(cache_dir, exist_ok=True)
 
-    def read_api_key(self, api_key_file: str) -> str:
-        """
-        Read the key from the Google Street View API
-        """
-        with open(api_key_file, 'r') as file:
-            api_key = file.readline().strip()
-        
-        return api_key
+    @property
+    def api_key(self) -> str:
+        """Google Cloud key (Street View Static + Geocoding); only needed by the download stage."""
+        return get_api_key("GOOGLE_CLOUD_API_KEY")
 
     def geocode_address(self, address: str) -> Tuple[float, float]:
         """
@@ -1471,49 +1467,37 @@ class GSV_exploitation:
         return all_features
 
 def main():
-
-    parser = argparse.ArgumentParser(description="GSV Exploitation Tool")
-    
-    # 1. Location Arguments
-    parser.add_argument("--radius", type=float, default=0.15, help="Radius in km")
-    parser.add_argument("--area", type=str, default="poblenou", help="Area name (e.g., poblenou, guinardo)")
-    
-    # 2. Action Flags (Task Control)
-    parser.add_argument("--download", action="store_true", help="Run the GSV image retrieval")
-    parser.add_argument("--segment", action="store_true", help="Run building segmentation")
-    parser.add_argument("--extract", action="store_true", help="Run feature extraction/location")
+    parser = argparse.ArgumentParser(
+        description="Build the geo-referenced facade database for a circular area "
+                    "(Google Street View -> LangSAM facades -> SuperPoint/NetVLAD -> 3D landmarks)")
+    parser.add_argument("--lat", type=float, required=True, help="Centre latitude (WGS84)")
+    parser.add_argument("--lon", type=float, required=True, help="Centre longitude (WGS84)")
+    parser.add_argument("--radius", type=float, default=0.15, help="Radius in km (default 0.15)")
+    parser.add_argument("--area", type=str, required=True, help="Area name; output goes to <out-dir>")
+    parser.add_argument("--out-dir", type=str, default=None,
+                        help="Output folder (default: data/gsv_images/<area>)")
+    parser.add_argument("--download", action="store_true", help="Stage 1: GSV viewpoint sampling + retrieval")
+    parser.add_argument("--segment", action="store_true", help="Stage 2: building segmentation")
+    parser.add_argument("--extract", action="store_true", help="Stage 3: features + geo-referencing")
     args = parser.parse_args()
+    if not (args.download or args.segment or args.extract):
+        args.download = args.segment = args.extract = True   # no stage given -> run the full pipeline
 
-    print(f"\n=== Processing Area: {args.area} ===\n")
-    # Initialize the system
-    cache_dir = base_dir + f"/data/zed/gsv_images/{args.area}"
+    cache_dir = args.out_dir or str(DATA / "gsv_images" / args.area)
+    print(f"\n=== Area '{args.area}': centre ({args.lat}, {args.lon}), radius {args.radius} km -> {cache_dir} ===\n")
     extractor = GSV_exploitation(cache_dir=cache_dir)
 
-    # --- PHASE 1: DOWNLOAD ---
     if args.download:
-        print(f"📍 Downloading Radius: {args.radius} km")
-        extractor.get_street_view_images(prior_address=(41.40724927,2.15759833), 
-                                        radius_km=args.radius)
+        extractor.get_street_view_images(prior_address=(args.lat, args.lon), radius_km=args.radius)
 
-    # --- PHASE 2: SEGMENTATION ---
     if args.segment:
-        print("🏗️  Running building segmentation...")
-        extractor.get_building_segmentation(model_seg="LangSAM", 
-                                            plot_results=True, 
-                                            skip_existing=False)
+        extractor.get_building_segmentation(model_seg="LangSAM", plot_results=False, skip_existing=True)
 
-    # --- PHASE 3: FEATURE EXTRACTION --
     if args.extract:
-        print("🔍 Running feature extraction and localization...")
         extractor.feature_extraction_and_location(
-            prior_location=None,
-            radius_m=None,
-            plot_features=True,
-            skip_existing=False,
-            align_facades=False,
-            optimize_altitude=False,
-            only_index=21,
-        )
+            prior_location=None, radius_m=None, plot_features=False, skip_existing=True,
+            align_facades=False, optimize_altitude=False)
+
 
 if __name__ == "__main__":
     main()

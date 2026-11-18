@@ -28,7 +28,7 @@ experiments/              paper-only code (not part of the package)
 ├── evaluation/           eval.py (Table II aggregation), report, APE interpolation, trajectory plots
 ├── figures/              paper figures
 └── ablations/            grid search, GPS-off experiments
-config/  docs/            ZED calibration (SN16094143.conf) + keys, paper PDF
+config/  docs/            calibrations (ZED SN16094143.conf, Viture viture_luma_pro.json), api_keys.env(.example), paper PDF
 data/  modules/           NOT in git: databases + sequences; LightGlue, mapinmeters, Hierarchical-Localization,
                           map-anything, lang_segment_anything
 ```
@@ -41,6 +41,11 @@ python apps/live.py --help                     # live camera / recorded-sequence
 source .venv-build/bin/activate                # offline build env (requirements-build.txt)
 python apps/build_database.py --help
 ```
+
+## Config
+- `config/api_keys.env` (gitignored; copy from `api_keys.env.example`): one `NAME=value` per service, read through
+  `spotter.apikeys.get_api_key`. Currently `GOOGLE_CLOUD_API_KEY` (Street View Static + Geocoding, used by the DB build).
+- `config/viture_luma_pro.json`: Viture camera intrinsics + radtan distortion (from the Kalibr calibration in SmartGaze3).
 
 ## Environments
 - `.venv` — runtime: `requirements.txt` (+ `pip install -e . --no-deps`)

@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 import configparser
 import math
 import numpy as np
@@ -574,3 +576,16 @@ def save_pointcloud_ply(points, colors, filename):
                 f"{p[0]:.5f} {p[1]:.5f} {p[2]:.5f} "
                 f"{int(c[0])} {int(c[1])} {int(c[2])}\n"
             )
+
+
+def load_camera_calibration_json(path):
+    """Load a pinhole + radtan calibration (config/viture_luma_pro.json).
+
+    Returns (K [3x3 float32], distCoeffs [k1,k2,p1,p2] float32, (height, width)) - the same
+    K / distCoeffs convention the engine expects, with (height, width) as the K_hw of the frame.
+    """
+    d = json.loads(Path(path).read_text())
+    fx, fy, cx, cy = d["intrinsics"]
+    w, h = d["resolution"]
+    K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], dtype=np.float32)
+    return K, np.array(d["distortion_coeffs"], dtype=np.float32), (int(h), int(w))

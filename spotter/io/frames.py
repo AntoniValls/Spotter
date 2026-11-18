@@ -133,3 +133,56 @@ class SequenceFrameSource(FrameSource):
         f = Frame(img, ts, self._i, gps=gps, name=e["filename"])
         self._i += 1
         return f
+
+
+class VitureSequenceSource(FrameSource):
+    """Replay a Viture recording: <seq>/frames.txt ("timestamp_us,filename" per line) + <seq>/img/*.png.
+
+    No GPS is recorded, so frames carry gps=None (use gps_off with a start position, or an external
+    GPS/ground-truth source). Camera model comes from config/viture_luma_pro.json.
+    """
+
+    def __init__(self, seq_dir: Union[str, Path], realtime: bool = False,
+                 num_frames: Optional[int] = None, calibration: Optional[Path] = None):
+        from spotter.geometry import load_camera_calibration_json
+        from spotter.paths import VITURE_CALIBRATION
+        self.seq_dir = Path(seq_dir)
+        rows = []
+        for line in (self.seq_dir / "frames.txt").read_text().splitlines():
+            if "," in line:
+                ts, name = line.strip().split(",", 1)
+                rows.append((int(ts) / 1000.0, name))   # us -> ms
+        rows.sort(key=lambda r: r[0])
+        if num_frames is not None and num_frames < len(rows):
+            idx = np.round(np.linspace(0, len(rows) - 1, num_frames)).astype(int)
+            rows = [rows[i] for i in idx]
+        self.rows, self.realtime = rows, realtime
+        self.K, self.dist, self.K_hw = load_camera_calibration_json(calibration or VITURE_CALIBRATION)
+        self._i, self._t_start, self._ts0 = 0, None, None
+
+    def read(self) -> Optional[Frame]:
+        if self._i >= len(self.rows):
+            return None
+        ts, name = self.rows[self._i]
+        if self.realtime:
+            if self._t_start is None:
+                self._t_start, self._ts0 = time.monotonic(), ts
+            wait = (ts - self._ts0) / 1000.0 - (time.monotonic() - self._t_start)
+            if wait > 0:
+                time.sleep(wait)
+        img = cv2.imread(str(self.seq_dir / "img" / name), cv2.IMREAD_COLOR)
+        if img is None:
+            raise IOError(f"Cannot read {self.seq_dir / 'img' / name}")
+        f = Frame(img, ts, self._i, gps=None, name=name)
+        self._i += 1
+        return f
+
+
+def open_sequence(seq_dir: Union[str, Path], **kw) -> FrameSource:
+    """Pick the recorded-sequence backend from the folder layout (Viture: frames.txt, ZED: data.csv)."""
+    seq_dir = Path(seq_dir)
+    if (seq_dir / "frames.txt").exists():
+        return VitureSequenceSource(seq_dir, **kw)
+    if (seq_dir / "data.csv").exists():
+        return SequenceFrameSource(seq_dir, **kw)
+    raise FileNotFoundError(f"{seq_dir}: neither frames.txt (Viture) nor data.csv (ZED) found")

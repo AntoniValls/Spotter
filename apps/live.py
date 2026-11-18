@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 
-from spotter.io.frames import Frame, FrameSource, OpenCVFrameSource, SequenceFrameSource
+from spotter.io.frames import Frame, FrameSource, OpenCVFrameSource, open_sequence
 from spotter.io.gps import FixedGPS, SensorServerGPS
 from spotter.online.tracker import LiveTracker, intrinsics_from_hfov
 
@@ -89,7 +89,8 @@ def main():
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--cam-fps", type=int, default=30)
-    ap.add_argument("--hfov", type=float, default=None, help="camera horizontal FOV in degrees (live camera)")
+    ap.add_argument("--calib", help="camera calibration JSON for a live camera (e.g. config/viture_luma_pro.json)")
+    ap.add_argument("--hfov", type=float, default=None, help="approximate horizontal FOV in degrees if no --calib (live camera)")
     ap.add_argument("--gps-url", help="SensorServer WebSocket URL (live, gps_on)")
     ap.add_argument("--gps-fixed", help="lat,lon constant GPS (testing)")
     ap.add_argument("--start", help="lat,lon start position for gps_off (default: first GPS fix)")
@@ -109,17 +110,25 @@ def main():
 
     gps = None
     if args.sequence:
-        source = SequenceFrameSource(args.sequence, realtime=args.realtime, num_frames=args.num_frames)
+        source = open_sequence(args.sequence, realtime=args.realtime, num_frames=args.num_frames)
         K, dist, hw = source.K, source.dist, source.K_hw
     else:
-        if args.hfov is None:
-            sys.exit("--hfov is required for a live camera (or calibrate and extend apps/live.py)")
+        if args.calib is None and args.hfov is None:
+            sys.exit("a live camera needs --calib <json> (preferred) or an approximate --hfov")
         dev = int(args.device) if args.device.isdigit() else args.device
         cam = OpenCVFrameSource(dev, args.width, args.height, args.cam_fps)
         source = LatestFrame(cam)
-        hw = (cam.height, cam.width)
-        K, dist = intrinsics_from_hfov(cam.width, cam.height, args.hfov)
-        print(f"Camera {cam.width}x{cam.height}, K fx={K[0,0]:.1f} (from hfov={args.hfov}°)")
+        if args.calib:
+            from spotter.geometry import load_camera_calibration_json
+            K, dist, hw = load_camera_calibration_json(args.calib)
+            if (cam.height, cam.width) != hw:
+                sys.exit(f"camera delivers {cam.width}x{cam.height} but the calibration is for {hw[1]}x{hw[0]}; "
+                         f"pass --width/--height to match")
+            print(f"Camera {cam.width}x{cam.height}, calibrated K fx={K[0,0]:.1f}")
+        else:
+            hw = (cam.height, cam.width)
+            K, dist = intrinsics_from_hfov(cam.width, cam.height, args.hfov)
+            print(f"Camera {cam.width}x{cam.height}, K fx={K[0,0]:.1f} (approx, from hfov={args.hfov}°)")
         if args.gps_url:
             gps = SensorServerGPS(args.gps_url)
         elif args.gps_fixed:

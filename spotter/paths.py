@@ -10,6 +10,7 @@ MODULES = REPO_ROOT / "modules"
 CONFIG = REPO_ROOT / "config"
 ZED_ROOT = DATA / "zed"
 ZED_CALIBRATION = CONFIG / "SN16094143.conf"
+VITURE_CALIBRATION = CONFIG / "viture_luma_pro.json"
 
 # Third-party code cloned into modules/ that is not pip-installed.
 # (LightGlue, map-anything and lang_segment_anything are installed editable.)
