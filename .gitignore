@@ -1,0 +1,23 @@
+.venv/
+.vscode/
+.claude/
+__pycache__/
+*.pyc
+# data & third-party code live outside git
+data/
+modules/
+checkpoints/
+*.pkl
+*.svo2
+*.ply
+*.csv
+*.json
+*.png
+*.jpg
+*.jpeg
+*.html
+*.gpkg
+config/ors_api_key.txt
+config/GSV_api_key.txt
+features/old/
+features/tests/

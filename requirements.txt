@@ -1,0 +1,17 @@
+# Core runtime for Spotter (versions unpinned on purpose; see requirements-full-legacy.txt
+# for the exact versions used on the old workstation).
+numpy
+scipy
+torch
+opencv-python
+pillow
+pyproj
+shapely
+geopandas
+pandas
+osmnx
+networkx
+matplotlib
+tilemapbase
+# LightGlue + SuperPoint: install from source  ->  git clone https://github.com/cvg/LightGlue modules/LightGlue && pip install -e modules/LightGlue
+# Optional: faiss-cpu / onnxruntime (CPU backend), lang-sam (building_seg), hloc (NetVLAD)
