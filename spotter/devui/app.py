@@ -38,6 +38,7 @@ class UIContext:
         self._last_index = None
         self._gen = 0
         self.just_reset = False          # True for the frame in which a restart was received
+        self.font_small = None           # smaller font for dense panels (Config); set when the fonts are loaded
 
     def pull(self) -> None:
         self.shared.pump()
@@ -108,6 +109,7 @@ class DevUI:
         """Roboto instead of ImGui's built-in bitmap font; the built-in one stays if the file is missing."""
         try:
             self._font = hello_imgui.load_font(theme.FONT, theme.FONT_SIZE)
+            self.ui.font_small = hello_imgui.load_font(theme.FONT, theme.FONT_SIZE_SMALL)
         except Exception as e:
             print("[devui] font not loaded, using the default one:", e)
             hello_imgui.imgui_default_settings.load_default_font_with_font_awesome_icons()

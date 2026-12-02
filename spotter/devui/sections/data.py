@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 from imgui_bundle import imgui
 
+from spotter.devui import theme
 from spotter.devui.section import Section
 
 
@@ -23,12 +24,12 @@ class DataView(Section):
         if snap is None:
             imgui.text(f"{ui.shared.status}")
             if ui.shared.error:
-                imgui.text_colored(imgui.ImVec4(1, 0.3, 0.3, 1), "tracker stopped: " + ui.shared.error)
+                imgui.text_colored(theme.BAD, "tracker stopped: " + ui.shared.error)
             return
         r = snap.r
         ok = r["success"]
         T = r.get("timings_ms", {})
-        green, orange = imgui.ImVec4(0.3, 1, 0.3, 1), imgui.ImVec4(1, 0.6, 0.15, 1)
+        green, orange = theme.GOOD, theme.WARN
 
         if self.collapsing("Status"):
             imgui.text_colored(green if ok else orange, "OK" if ok else "FAIL")
@@ -39,9 +40,9 @@ class DataView(Section):
             for k, v in ui.shared.info.items():
                 imgui.text_disabled(f"{k}: {v}")
             if ui.shared.finished:
-                imgui.text_colored(imgui.ImVec4(0.6, 0.8, 1, 1), "source finished")
+                imgui.text_colored(theme.INFO, "source finished")
             if ui.shared.error:
-                imgui.text_colored(imgui.ImVec4(1, 0.3, 0.3, 1), "tracker stopped: " + ui.shared.error)
+                imgui.text_colored(theme.BAD, "tracker stopped: " + ui.shared.error)
 
         if self.collapsing("Position"):
             imgui.text(f"proposed  (PnP)   {_ll(r.get('prop_lat'), r.get('prop_lon'))}")

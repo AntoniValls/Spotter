@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from imgui_bundle import imgui
 
+from spotter.devui import theme
 from spotter.devui.section import Section
 from spotter.params import SPEC
 
-AMBER = imgui.ImVec4(1.0, 0.75, 0.2, 1.0)
+AMBER = theme.WARN                            # value changed from its default / unsaved changes
 APPLY_NOTE = {"live": "", "restart": "\n(takes effect when the recording is restarted)",
               "reload": "\n(saved in the file, takes effect at the next program start)"}
 
@@ -29,6 +30,16 @@ class ParamsView(Section):
         self.groups = list(dict.fromkeys(p.group for p in SPEC if p.panel == panel))
 
     def draw_content(self, ui, avail) -> None:
+        small = ui.font_small                                   # these panels are dense: smaller letters
+        if small is not None:
+            imgui.push_font(small)
+        try:
+            self._content(ui, avail)
+        finally:
+            if small is not None:
+                imgui.pop_font()
+
+    def _content(self, ui, avail) -> None:
         params = ui.shared.params
         if params is None:
             imgui.text("no parameters available")

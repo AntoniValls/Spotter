@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from imgui_bundle import imgui
 
+from spotter.devui import theme
 from spotter.devui.gl import Texture
 from spotter.devui.section import Section
 
@@ -33,7 +34,7 @@ class CameraView(Section):
         p0 = imgui.get_item_rect_min()
         ok = r["success"]
         txt = "OK" if ok else "FAIL: " + str(r["reason"])[:60]
-        col = imgui.get_color_u32(imgui.ImVec4(0.2, 1.0, 0.2, 1) if ok else imgui.ImVec4(1.0, 0.55, 0.1, 1))
+        col = imgui.get_color_u32(theme.GOOD if ok else theme.WARN)
         dl = imgui.get_window_draw_list()
         dl.add_text(imgui.ImVec2(p0.x + 9, p0.y + 7), imgui.get_color_u32(imgui.ImVec4(0, 0, 0, 1)), txt)
         dl.add_text(imgui.ImVec2(p0.x + 8, p0.y + 6), col, txt)
