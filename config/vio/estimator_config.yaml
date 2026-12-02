@@ -1,0 +1,227 @@
+%YAML:1.0 # need to specify the file type at the top!
+
+# =====================================================================
+#  glasses  /  Sqrt-VINS estimator configuration
+#
+#  Flat key/value map read by cv::FileStorage: order does not matter, so
+#  keys are grouped by subsystem for readability only.
+#  Relative kalibr chains (bottom of the file) resolve next to this file.
+# =====================================================================
+
+
+# =====================================================================
+#  0. VERBOSITY
+# =====================================================================
+verbosity: "SILENT" # ALL, DEBUG, INFO, WARNING, ERROR, SILENT
+
+# =====================================================================
+#  1. FILTER CORE
+# =====================================================================
+use_fej: true          # first-estimate Jacobians (keep on for consistency)
+integration: "rk4"     # discrete | rk4 | analytical (rk4/analytical => analytical cov propagation)
+use_imuavg: true       # trapezoidal averaging of consecutive IMU samples
+use_rk4int: true       # RK4 mean propagation
+gravity_mag: 9.81      # local gravity magnitude (m/s^2)
+dof: 1                 # solver degrees of freedom per feature
+
+# =====================================================================
+#  2. STATE & SLIDING WINDOW
+# =====================================================================
+max_clones: 12            # pose clones in the sliding window
+max_slam: 80              # SLAM landmarks carried in the state vector
+max_slam_in_update: 40    # SLAM features per sequential update batch
+max_msckf_in_update: 100  # MSCKF features used per update
+dt_slam_delay: 0.0        # seconds after init before SLAM features are allowed
+
+# feature representation per feature class
+feat_rep_msckf: "GLOBAL_3D"                    # ANCHORED_MSCKF_INVERSE_DEPTH | GLOBAL_3D | ANCHORED_3D
+feat_rep_slam:  "ANCHORED_MSCKF_INVERSE_DEPTH"
+feat_rep_aruco: "ANCHORED_MSCKF_INVERSE_DEPTH"
+
+# =====================================================================
+#  3. SENSORS
+# =====================================================================
+max_cameras: 1              # 1: mono, 2: stereo, >2: binocular (all mono tracking)
+use_stereo: false           # track stereo constraints between camera pairs
+downsample_cameras: false   # full 1080p -- 540p costs less but visibly hurts pose accuracy
+use_mask: false             # per-image ignore masks
+
+# imu + camera spatial/temporal calibration chains (relative to this file).
+# the imu chain must also carry the correct noise values.
+relative_config_imu:    "kalibr_imu_chain.yaml"
+relative_config_imucam: "kalibr_imucam_chain.yaml"
+
+# =====================================================================
+#  4. ONLINE CALIBRATION  (all off: trust the kalibr chains as given)
+# =====================================================================
+calib_cam_extrinsics:     false # optimize R_ItoC, p_CinI
+calib_cam_intrinsics:     false # optimize focal, center, distortion
+calib_cam_timeoffset:     true # optimize camera<->IMU time offset
+calib_imu_intrinsics:     false # optimize IMU rotation and skew-scale
+calib_imu_g_sensitivity:  false # optimize gyroscope gravity sensitivity (Tg)
+
+# =====================================================================
+#  5. FRONT-END: FEATURE TRACKING
+# =====================================================================
+use_klt: true            # KLT tracker (true) vs ORB descriptor + robust matching (false)
+num_pts: 400             # points extracted / tracked per camera
+fast_threshold: 12       # FAST corner threshold (lower = more corners, more cost)
+grid_x: 8               # extraction sub-grid columns (uniform coverage)
+grid_y: 8               # extraction sub-grid rows
+min_px_dist: 12          # minimum pixel spacing between features
+ransac_th: 2.5           # essential-matrix RANSAC threshold (px)
+knn_ratio: 0.70          # descriptor knn ratio for the top-two matches
+track_frequency: 30.0    # feature-tracking rate (Hz)
+num_opencv_threads: -1    # -1: auto, 0-1: serial, >1: thread count
+histogram_method: "NONE" # NONE | HISTOGRAM | CLAHE -- NONE is cheapest; revert to HISTOGRAM if features die in low contrast
+
+
+# =====================================================================
+#  6. FRONT-END: FEATURE TRIANGULATION  (fi_*)
+# =====================================================================
+fi_refine_features: false     # per-feature Gauss-Newton refine after linear triangulation
+fi_min_dist: 0.1              # reject a triangulated point closer than this (m)
+# outdoors almost nothing is inside 20 m and depth/baseline is huge when the
+# user is not walking, so the old 20.0 / 200 pair rejected nearly every feature
+# exactly when the filter had nothing else to hold onto.
+fi_max_dist: 80.0            # reject a triangulated point farther than this (m)
+fi_max_baseline: 500        # reject if baseline/depth ratio exceeds this
+fi_max_cond_number: 5000000 # reject if the triangulation system is worse-conditioned than this
+
+
+# =====================================================================
+#  7. FEATURE ID RESERVATION (Aruco tags are not supported; kept for the state layout)
+# =====================================================================
+num_aruco: 1024
+
+
+# =====================================================================
+#  8. UPDATE: MEASUREMENT NOISE & CHI-2 GATES
+# =====================================================================
+# *_sigma_px       : assumed pixel noise -- larger = gentler update + wider gate
+# *_chi2_multipler : gate leniency -- reject when chi2 > multiplier * chi2_check
+up_msckf_sigma_px: 1
+up_msckf_chi2_multipler: 1
+up_slam_sigma_px: 5
+up_slam_chi2_multipler: 2
+init_slam_chi2_multipler: 2   # SLAM gate leniency during initialization
+up_aruco_sigma_px: 1
+up_aruco_chi2_multipler: 1
+
+
+# =====================================================================
+#  9. ZERO-VELOCITY UPDATE  (zupt_*)
+# =====================================================================
+try_zupt: true
+zupt_chi2_multipler: 0     # 0 => disparity-based detection only
+zupt_max_velocity: 0.1     # max filter velocity (m/s) to accept a ZUPT
+zupt_noise_multiplier: 10  # inflation applied to the pseudo-measurement noise
+zupt_max_disparity: 5      # max feature disparity to call it static; 0 => IMU-based only
+zupt_only_at_beginning: false
+zupt_sigma_v: 0.02         # std dev (m/s) of the explicit v=0 constraint; <=0 disables it
+zupt_sigma_p: 0.05         # std dev (m) of the position-hold constraint while stationary; <=0 disables it
+
+# fold the v=0 factor into the normal update instead of replacing it. false
+# restores the original behaviour, where a ZUPT skips propagation, cloning and
+# every visual update for as long as it holds.
+zupt_inline: true
+
+# raw-IMU stationarity test, independent of the filter state so it keeps working
+# after the estimate has diverged. Tune from a static log: above the noise floor
+# while standing, below what walking produces.
+zupt_imu_accel_std: 0.35   # max accel sample std dev (m/s^2) to call it static
+zupt_imu_gyro_std: 0.05    # max gyro sample std dev (rad/s) to call it static
+zupt_hysteresis: 1.5       # threshold multiplier while already static (anti-flapping)
+# the window must span a full gait cycle: over one frame interval a walking
+# accelerometer signal is nearly linear and its variance looks like standing still.
+zupt_imu_window: 0.5       # seconds of IMU the statistics above are computed over
+
+
+# =====================================================================
+#  10. VISUAL-STARVATION RECOVERY  (starved_*)
+# =====================================================================
+# kicks in when the visual pipeline stops producing usable measurements
+# (at zero baseline triangulation fails, so this is the stationary case).
+starved_frames_thresh: 10     # consecutive updates with no visual measurement; <=0 disables
+starved_inflate_sigma_p: 0.5  # position covariance (m) added per starved update
+starved_inflate_sigma_v: 0.5  # velocity covariance (m/s) added per starved update
+
+
+# =====================================================================
+#  11. INITIALIZATION
+# =====================================================================
+
+# --- 11a. common ---------------------------------------------------
+init_window_offset: 0.04   # end the camera window this far before the latest frame (s)
+init_max_features: 200     # features tracked during init (bounds init cost)
+
+# initial prior std devs (state)
+init_prior_q: 0.1
+init_prior_p: 0.0
+init_prior_v: 0.1
+init_prior_bg: 0.01
+init_prior_ba: 0.05
+# initial prior std devs (calibration)
+init_prior_t: 0.0001
+init_prior_qc: 0.001
+init_prior_pc: 0.001
+init_prior_fc: 0.01
+init_prior_dc1: 0.01
+init_prior_dc2: 1e-5
+
+# --- 11b. static init  (active path here: init_dyn_use is false) ---
+# The static-init gates (window_time, max_disparity, static_min_feat, imu_gyro_*, imu_acc_*, min_feat)
+# are set in app.yaml, localizationlayer.init.
+init_imu_thresh: 2.0        # accel-variance jerk threshold (NOT USED on the static path)
+
+# --- 11c. dynamic init  (used only when init_dyn_use: true) -------
+init_dyn_use: false         # use the dynamic (moving) initializer
+use_bg_estimator: true      # estimate the gyroscope bias during init
+init_dyn_num_pose: 5        # poses used within the window
+init_dyn_min_deg: -1        # required orientation change to attempt init (-1 = disabled)
+init_dyn_bias_g: [ 0.0, 0.0, 0.0 ] # initial gyroscope bias guess
+init_dyn_bias_a: [ 0.0, 0.0, 0.0 ] # initial accelerometer bias guess
+init_use_fej: false
+# gravity refinement (dynamic init)
+init_grav_opt_max_iter: 100
+init_grav_opt_init_lambda: 100   # helpful for the first few iterations
+init_grav_opt_converge_thres: 1e-6
+init_grav_opt_lambda_decay: 0.2
+init_grav_min_feat: 10
+# strict init gate: the dynamic solver rejects a window that does not clear these
+init_max_reproj: 2.5              # drop a feature if any observation reprojects worse than this (px)
+init_dyn_mle_max_iter: 20        # iterations allowed for the solve to reach the threshold
+init_ba_dx_converge_thres: 1e-6  # near the float-precision floor, leave here
+init_ba_res_converge_thres: 1e-5 # relative residual change between iterations must be this small
+init_max_feat: 150               # feature budget handed to the solver
+init_ba_huber_th: 4.0            # down-weight observations reprojecting worse than this (px)
+init_max_slam: 40                # SLAM features the initializer may hand over
+
+# --- 11d. init logging -------------------------------------------
+record_init_pose: false
+record_init_timing: false
+init_poses_log_file_path: /tmp/init_window_poses.txt
+init_metadata_log_file_path: /tmp/init_window_timing.txt
+
+
+# =====================================================================
+#  12. DIAGNOSTICS & RECORDING
+# =====================================================================
+
+# --- solver debug dumps ----------------------------------------
+step_debug: false
+optimizer_debug: false
+eigenvector_debug: false
+residual_debug: false
+
+# --- estimator timing log ------------------------------------
+record_timing_information: false
+record_timing_filepath: "/tmp/traj_timing.txt" # https://docs.openvins.com/eval-timing.html#eval-ov-timing-flame
+
+# --- runtime drift detector: its limits (drift_*) are in app.yaml, localizationlayer.drift ---
+
+# --- simulation state dump  (ov_eval error_simulation) ------
+save_total_state: false
+filepath_est: "/tmp/ov_estimate.txt"
+filepath_std: "/tmp/ov_estimate_std.txt"
+filepath_gt: "/tmp/ov_groundtruth.txt"

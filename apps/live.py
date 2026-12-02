@@ -249,6 +249,10 @@ def main():
     ap.add_argument("--radius", type=float, default=38.0)
     ap.add_argument("--prefilter-k", type=int, default=None,
                     help="NetVLAD prefilter size (default: paper setting, 40 gps_off / 20 gps_on with the KF)")
+    ap.add_argument("--vio", help="VIO poses CSV (vio/vio_replay) used as the motion model instead of the "
+                                  "random walk, gps_off only")
+    ap.add_argument("--vio-sigma", type=float, default=0.4,
+                    help="VIO drift: position std grows as sigma*sqrt(distance walked), m/sqrt(m)")
     ap.add_argument("--no-kf", action="store_true")
     ap.add_argument("--cpu", action="store_true")
     args = ap.parse_args()
@@ -289,8 +293,15 @@ def main():
             gps.start()
 
     start = tuple(map(float, args.start.split(","))) if args.start else None
+    vio = None
+    if args.vio:
+        if args.mode != "gps_off" or args.no_kf:
+            sys.exit("--vio needs --mode gps_off with the Kalman filter on")
+        from spotter.io.vio import VioTrack
+        vio = VioTrack(args.vio)
+        print(f"VIO: {len(vio.t)} poses, {vio.t[0]:.1f}-{vio.t[-1]:.1f} s")
     tracker = LiveTracker(engine, K, dist, hw, mode=args.mode, search_radius_m=args.radius,
-                          use_kf=not args.no_kf, start_latlon=start,
+                          use_kf=not args.no_kf, start_latlon=start, vio=vio, vio_sigma_m=args.vio_sigma,
                           global_prefilter_k=args.prefilter_k)
 
     writer = fh = None
@@ -337,7 +348,11 @@ def main():
                       f"inliers={r.get('inliers', '--')}  rmse={r.get('reproj_rmse_px', float('nan')):.2f}px\n"
                       f"    proposed : {f(r.get('prop_lat'), r.get('prop_lon'))}   "
                       f"(prior {f(*r.get('prior', (None, None)))}, jump {r.get('jump_m', float('nan')):.1f} m / thr {r.get('jump_thr_m', float('nan')):.1f} m)\n"
-                      f"    corrected: {f(r['lat'], r['lon'])}   [{r['reason']}]")
+                      f"    corrected: {f(r['lat'], r['lon'])}   [{r['reason']}]"
+                      + (f"\n    vio      : {'ACTIVE' if r.get('vio_active') else 'not active'}  "
+                         f"yaw={r.get('vio_theta_deg') if r.get('vio_theta_deg') is None else round(r['vio_theta_deg'], 1)} deg  "
+                         f"fixes={r.get('vio_fixes')}  rms={r.get('vio_rms_m') if r.get('vio_rms_m') is None else round(r['vio_rms_m'], 1)} m"
+                         if vio is not None else ""))
     except KeyboardInterrupt:
         pass
     finally:

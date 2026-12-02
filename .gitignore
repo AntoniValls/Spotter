@@ -26,3 +26,4 @@ features/tests/
 *.egg-info/
 !config/viture_luma_pro.json
 tmp/
+vio/build/

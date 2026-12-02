@@ -57,7 +57,8 @@ class LiveTracker:
                  use_kf: bool = True, use_road_graph: bool = True,
                  global_prefilter_k=None, sigma_q_scale: float = 1.0,
                  start_latlon: Optional[tuple] = None, percentile_exit: int = 70,
-                 early_exit_candidates: int = 1):
+                 early_exit_candidates: int = 1, vio=None, vio_sigma_m: float = 0.4,
+                 vio_fix_spacing_m: float = 1.0):
         assert mode in ("gps_on", "gps_off")
         self.engine, self.mode = engine, mode
         self.K, self.dist, self.frame_hw = K, dist, frame_hw   # frame_hw = (H, W) the K refers to
@@ -86,6 +87,12 @@ class LiveTracker:
         self.n_frames = 0
         self.n_success = 0
         self.initialised = False
+        # VIO motion model (gps_off): replaces the random-walk predict step once the VIO frame is aligned to UTM
+        self.vio, self.vio_sigma_m, self.vio_fix_spacing_m = vio, vio_sigma_m, vio_fix_spacing_m
+        self.vio_prev = None              # VIO (x, y) at the previous frame
+        self.vio_theta = None             # rotation VIO frame -> (easting, northing), rad
+        self.vio_rms = None
+        self._vio_fixes = deque(maxlen=300)   # (t_s, vio_xy, [easting, northing], weight) of accepted PnP fixes
 
     # ── helpers ────────────────────────────────────────────────────────────
     def _update_heading(self, gps):
@@ -106,6 +113,25 @@ class LiveTracker:
         e, n, self.kf_zone, ns = latlon_to_utm(lat, lon)
         self.kf_northern = (ns == "north")
         self.kf_state = kf_init(e, n, sigma_p0=sigma)
+
+    def _add_vio_fix(self, t_s, vio_xy, en, sigma_r):
+        """Store an accepted PnP fix and re-estimate the yaw that aligns the VIO frame to UTM."""
+        from spotter.io.vio import fit_yaw
+        # one fix per metre walked (VIO distance), not per frame: a 90 s window then spans the whole walk
+        # instead of the last ~10 s, which is what the yaw needs (a short baseline gives a noisy heading)
+        if self._vio_fixes and np.hypot(*(np.asarray(vio_xy, float) - self._vio_fixes[-1][1])) < self.vio_fix_spacing_m:
+            return
+        self._vio_fixes.append((t_s, np.asarray(vio_xy, float), np.asarray(en, float), 1.0 / sigma_r ** 2))
+        while self._vio_fixes and t_s - self._vio_fixes[0][0] > 90.0:
+            self._vio_fixes.popleft()
+        if len(self._vio_fixes) < 6:
+            return
+        v = np.stack([f[1] for f in self._vio_fixes])
+        e = np.stack([f[2] for f in self._vio_fixes])
+        w = np.array([f[3] for f in self._vio_fixes])
+        theta, rms, baseline = fit_yaw(v, e, w)
+        if baseline >= 10.0 and rms < 15.0:       # enough walked distance, and the fixes agree with it
+            self.vio_theta, self.vio_rms = theta, rms
 
     # ── main entry ─────────────────────────────────────────────────────────
     def step(self, img_bgr: np.ndarray, ts_ms: float, gps=None, name: str = "live") -> dict:
@@ -133,15 +159,29 @@ class LiveTracker:
             self.last_latlon = start
             self.last_ts_ms = self.last_success_ts_ms = ts_ms
             self.initialised = True
+            self.vio_prev = self.vio.at(ts_ms) if (self.vio is not None and mode == "gps_off") else None
             self.n_success += 1
             out.update(success=True, lat=start[0], lon=start[1], reason="init")
             return out
+
+        # VIO displacement since the previous frame (gps_off only)
+        vio_xy = self.vio.at(ts_ms) if (self.vio is not None and mode == "gps_off") else None
+        d_vio = (vio_xy - self.vio_prev) if (vio_xy is not None and self.vio_prev is not None) else None
+        self.vio_prev = vio_xy
+        vio_active = False
 
         # KF predict
         t0 = time.perf_counter()
         dt_s = max((ts_ms - self.last_ts_ms) / 1000.0, 0.01) if self.last_ts_ms is not None else 1 / 15
         if self.use_kf and self.kf_state is not None:
-            if mode == "gps_off":
+            if mode == "gps_off" and d_vio is not None and self.vio_theta is not None:
+                c, s = np.cos(self.vio_theta), np.sin(self.vio_theta)
+                de, dn = c * d_vio[0] - s * d_vio[1], s * d_vio[0] + c * d_vio[1]
+                dist = float(np.hypot(*d_vio))
+                # variance grows with the distance walked, not with time: frame-rate independent
+                self.kf_state = kf_predict_directed(self.kf_state, self.vio_sigma_m * np.sqrt(dist + 1e-3), de, dn)
+                vio_active = True
+            elif mode == "gps_off":
                 dt_succ = max((ts_ms - self.last_success_ts_ms) / 1000.0, dt_s) \
                     if self.last_success_ts_ms is not None else dt_s
                 sq = MAX_WALK_MPS * np.sqrt(dt_succ * dt_s) * self.sigma_q_scale
@@ -196,6 +236,9 @@ class LiveTracker:
         if mode == "gps_on":
             thr = noise + speed * max(dt_s, 0.0) + self.pnp_margin_m if self.last_ts_ms is not None \
                 else noise + self.pnp_margin_m + 1.0
+        elif vio_active:
+            # the prior already moves with the VIO: it can only be off by its own uncertainty plus the PnP error
+            thr = self.pnp_margin_m + 3.0 * float(np.sqrt(max(self.kf_state["P"][0, 0], self.kf_state["P"][1, 1])))
         else:
             thr = speed * max((ts_ms - self.last_success_ts_ms) / 1000.0, 0.0) + self.pnp_margin_m \
                 if self.last_success_ts_ms is not None else self.search_radius_m
@@ -215,6 +258,8 @@ class LiveTracker:
                     self.kf_state = kf_init(pe, pn, sigma_p0=max(sr * 2, 20.0))
                     self.kf_zone, self.kf_northern = zone, (ns == "north")
                 self.kf_state = kf_update(self.kf_state, [pe, pn], sr)
+                if vio_xy is not None:
+                    self._add_vio_fix(ts_ms / 1000.0, vio_xy, (pe, pn), sr)
                 olat, olon = utm_to_latlon(*self.kf_state["x"], self.kf_zone, self.kf_northern)
             else:
                 olat, olon = plat, plon
@@ -235,5 +280,8 @@ class LiveTracker:
                 out[k] = res[k]
         self.last_ts_ms = ts_ms
         out["jump_m"], out["jump_thr_m"], out["prior"] = jump, thr, prior
+        out["vio_active"] = vio_active
+        out["vio_theta_deg"] = float(np.degrees(self.vio_theta)) if self.vio_theta is not None else None
+        out["vio_rms_m"], out["vio_fixes"] = self.vio_rms, len(self._vio_fixes)
         out["timings_ms"]["total"] = (time.perf_counter() - t_frame) * 1000
         return out
