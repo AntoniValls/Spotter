@@ -37,6 +37,8 @@ class SharedState:
         self.status = "waiting for the tracker ..."  # what the tracker process is doing (loading, running)
         self.finished = False                       # the source ran out of frames
         self.error: Optional[str] = None            # tracker process died with this
+        self.caps: Dict[str, object] = {}           # source capabilities: {"restart": bool, "total": int | None}
+        self.generation = 0                         # +1 at every restart: the UI drops what it accumulated
         self._chan = None
 
     def attach(self, chan) -> None:
@@ -60,6 +62,13 @@ class SharedState:
                 self.status = payload
             elif kind == "finished":
                 self.finished = True
+            elif kind == "caps":
+                self.caps = payload
+            elif kind == "restart":
+                with self._lock:
+                    self._records.clear()
+                    self._latest = None
+                self.finished, self.generation = False, self.generation + 1
             elif kind == "error":
                 self.error = payload
 
@@ -77,3 +86,21 @@ class SharedState:
     def records_since(self, i: int) -> List[dict]:
         with self._lock:
             return self._records[i:]
+
+    # ── playback control (window -> tracker process) ───────────────────────
+    @property
+    def paused(self) -> bool:
+        return self._chan is not None and self._chan.paused.is_set()
+
+    def set_paused(self, paused: bool) -> None:
+        if self._chan is not None:
+            (self._chan.paused.set if paused else self._chan.paused.clear)()
+
+    def step(self) -> None:
+        """One frame while paused."""
+        if self._chan is not None and self.paused:
+            self._chan.cmd.put("step")
+
+    def restart(self) -> None:
+        if self._chan is not None and self.caps.get("restart"):
+            self._chan.cmd.put("restart")

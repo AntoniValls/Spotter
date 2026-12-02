@@ -73,6 +73,11 @@ class LiveTracker:
         engine.early_exit_candidates = early_exit_candidates
         engine.calibrate_thresholds(verbose=False, percentile_exit=percentile_exit)
 
+        self.vio, self.vio_sigma_m, self.vio_fix_spacing_m = vio, vio_sigma_m, vio_fix_spacing_m
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget the run (filter, alignment, counters) but keep the engine and its calibration."""
         self.kf_state = None
         self.kf_zone = None
         self.kf_northern = None
@@ -88,7 +93,6 @@ class LiveTracker:
         self.n_success = 0
         self.initialised = False
         # VIO motion model (gps_off): replaces the random-walk predict step once the VIO frame is aligned to UTM
-        self.vio, self.vio_sigma_m, self.vio_fix_spacing_m = vio, vio_sigma_m, vio_fix_spacing_m
         self.vio_prev = None              # VIO (x, y) at the previous frame
         self.vio_theta = None             # rotation VIO frame -> (easting, northing), rad
         self.vio_rms = None

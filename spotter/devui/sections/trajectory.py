@@ -36,6 +36,10 @@ class TrajectoryView(Section):
     def release(self) -> None:
         self.tex.release()
 
+    def reset(self) -> None:
+        self._n, self.segments, self.raw, self.cur = 0, [[]], [], None
+        self.heading_vec = np.zeros(2)
+
     def update(self, ui) -> None:
         for rec in ui.records[self._n:]:
             if rec.get("raw_lat") is not None:

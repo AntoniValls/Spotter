@@ -228,14 +228,41 @@ def _run_tracker(args, pub):
         writer.writerow(["frame", "ts_ms", "success", "lat", "lon", "raw_lat", "raw_lon",
                          "reason", "total_ms", "engine_ms"])
 
+    total_frames = source.total() if args.sequence else None     # None: a live camera cannot restart
     if pub:
+        pub.caps({"restart": total_frames is not None, "total": total_frames})
         pub.status("running")
     times = deque(maxlen=30)
 
     def loop():
-        for fr in source:
-            if pub is not None and pub.stop.is_set():
-                break
+        steps = 0                                # frames still owed to "step" presses while paused
+        eof = False
+        while True:
+            if pub is not None:
+                if pub.stop.is_set():
+                    break
+                for c in pub.commands():
+                    if c == "step" and pub.paused.is_set():
+                        steps += 1
+                    elif c == "restart" and total_frames is not None:
+                        source.reset()
+                        tracker.reset()
+                        times.clear()
+                        eof = False
+                        pub.restart()
+                        steps += 1 if pub.paused.is_set() else 0   # paused: show the first frame
+                if eof or (pub.paused.is_set() and steps == 0):
+                    time.sleep(0.03)
+                    continue
+                if pub.paused.is_set():
+                    steps -= 1
+            fr = source.read()
+            if fr is None:                       # end of the recording / camera failure
+                if pub is None:
+                    break
+                eof = True
+                pub.finished()
+                continue
             t0 = time.perf_counter()
             fix = fr.gps if fr.gps is not None else (gps.latest() if gps else None)
             r = tracker.step(fr.image_bgr, fr.ts_ms, fix, name=fr.name or "live")

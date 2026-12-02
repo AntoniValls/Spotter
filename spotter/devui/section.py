@@ -40,6 +40,9 @@ class Section:
             self.draw_content(ui, imgui.get_content_region_avail())
         imgui.end()
 
+    def reset(self) -> None:
+        """The run was restarted: drop what this panel accumulated."""
+
     def release(self) -> None:
         """Free GL resources (called once, with the GL context still alive, when the UI closes)."""
 

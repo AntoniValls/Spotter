@@ -39,6 +39,14 @@ class FrameSource(ABC):
     def close(self) -> None:
         pass
 
+    def reset(self) -> None:
+        """Back to the first frame (recorded sequences only)."""
+        raise NotImplementedError(f"{type(self).__name__} cannot be restarted")
+
+    def total(self) -> Optional[int]:
+        """Number of frames, when known (recorded sequences)."""
+        return None
+
     def __iter__(self) -> Iterator[Frame]:
         while True:
             f = self.read()
@@ -114,6 +122,12 @@ class SequenceFrameSource(FrameSource):
         self.dist = entries[0]["distCoeffs"] if entries else None
         self.K_hw = entries[0]["K_hw"] if entries else None
 
+    def reset(self) -> None:
+        self._i, self._t_start, self._ts0 = 0, None, None
+
+    def total(self) -> Optional[int]:
+        return len(self.entries)
+
     def read(self) -> Optional[Frame]:
         if self._i >= len(self.entries):
             return None
@@ -159,6 +173,12 @@ class VitureSequenceSource(FrameSource):
         self.rows, self.realtime = rows, realtime
         self.K, self.dist, self.K_hw = load_camera_calibration_json(calibration or VITURE_CALIBRATION)
         self._i, self._t_start, self._ts0 = 0, None, None
+
+    def reset(self) -> None:
+        self._i, self._t_start, self._ts0 = 0, None, None
+
+    def total(self) -> Optional[int]:
+        return len(self.rows)
 
     def read(self) -> Optional[Frame]:
         if self._i >= len(self.rows):

@@ -35,9 +35,16 @@ class UIContext:
         self.new_frame = False
         self.records: List[dict] = []
         self._last_index = None
+        self._gen = 0
+        self.just_reset = False          # True for the frame in which a restart was received
 
     def pull(self) -> None:
         self.shared.pump()
+        self.just_reset = self.shared.generation != self._gen
+        if self.just_reset:
+            self._gen = self.shared.generation
+            self.records = []
+            self._last_index = None
         self.records.extend(self.shared.records_since(len(self.records)))
         self.latest = self.shared.latest()
         idx = self.latest.index if self.latest else None
@@ -102,12 +109,20 @@ class DevUI:
     def _gui(self) -> None:
         ui = self.ui
         ui.pull()
+        if ui.just_reset:
+            for s in self.sections:
+                s.reset()
         for s in self.sections:
             if s.active or s.always_update:
                 s.update(ui)
 
         if imgui.is_key_pressed(imgui.Key.f11, False):
             self.dev = not self.dev
+        if not imgui.get_io().want_text_input:                   # playback shortcuts, as in SmartGaze3
+            if imgui.is_key_pressed(imgui.Key.space, False):
+                ui.shared.set_paused(not ui.shared.paused)
+            if imgui.is_key_pressed(imgui.Key.period, True):     # holding '.' keeps stepping
+                ui.shared.step()
         if imgui.is_key_pressed(imgui.Key.escape, False):
             hello_imgui.get_runner_params().app_shall_exit = True
 
@@ -142,7 +157,8 @@ class DevUI:
         traj.draw_content(self.ui, imgui.get_content_region_avail())
         imgui.end_child()
         snap = self.ui.latest
-        hint = "F11: dev UI    Esc: quit" + (f"    {snap.fps:.1f} FPS" if snap else "")
+        hint = ("F11: dev UI    Space: pause    .: step    Esc: quit" + (f"    {snap.fps:.1f} FPS" if snap else "")
+                + ("    PAUSED" if self.ui.shared.paused else ""))
         imgui.get_window_draw_list().add_text(imgui.ImVec2(vp.pos.x + 10, vp.pos.y + vp.size.y - 22),
                                               imgui.get_color_u32(imgui.ImVec4(1, 1, 1, 0.8)), hint)
         imgui.end()
@@ -185,7 +201,9 @@ class DevUI:
             di.dock_builder_set_node_size(dock_id, vp.work_size)
             left = di.dock_builder_split_node(dock_id, imgui.Dir.left, 0.38)
             top = di.dock_builder_split_node(left.id_at_dir, imgui.Dir.up, 0.45)
-            di.dock_builder_dock_window("Camera", top.id_at_dir)
+            pb = di.dock_builder_split_node(top.id_at_dir, imgui.Dir.down, 0.22)
+            di.dock_builder_dock_window("Camera", pb.id_at_opposite_dir)
+            di.dock_builder_dock_window("Playback", pb.id_at_dir)
             di.dock_builder_dock_window("Data", top.id_at_opposite_dir)
             di.dock_builder_dock_window("Trajectory", left.id_at_opposite_dir)
             di.dock_builder_finish(dock_id)
