@@ -47,6 +47,9 @@ class DataView(Section):
             imgui.text(f"proposed  (PnP)   {_ll(r.get('prop_lat'), r.get('prop_lon'))}")
             imgui.text(f"corrected (KF)    {_ll(r.get('lat'), r.get('lon'))}")
             imgui.text(f"prior             {_ll(*r.get('prior', (None, None)))}")
+            if r.get("yaw") is not None:
+                compass = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][int(((r["yaw"] + 22.5) % 360) // 45)]
+                imgui.text(f"camera heading  {r['yaw']:.0f} deg {compass}   (PnP, clockwise from north)")
             if "jump_m" in r:
                 imgui.text(f"jump {r['jump_m']:.1f} m   limit {r['jump_thr_m']:.1f} m")
 
