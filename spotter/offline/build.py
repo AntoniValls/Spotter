@@ -651,7 +651,7 @@ class GSV_exploitation:
         
         # Get strategic coordinates for GSV with optimized headings
         print("Generating strategic coordinates with optimized headings...")
-        coordinates = self.get_strategic_gsv_coordinates(center_lat, center_lon, radius_km, intervals_m=10)
+        coordinates = self.get_strategic_gsv_coordinates(center_lat, center_lon, radius_km, intervals_m=15)
         
         # Calculate total number of images and statistics
         total_num = sum(len(headings) for _, _, headings, _ in coordinates)
@@ -1476,8 +1476,8 @@ def main():
     parser = argparse.ArgumentParser(
         description="Build the geo-referenced facade database for a circular area "
                     "(Google Street View -> LangSAM facades -> SuperPoint/NetVLAD -> 3D landmarks)")
-    parser.add_argument("--lat", type=float, required=True, help="Centre latitude (WGS84)")
-    parser.add_argument("--lon", type=float, required=True, help="Centre longitude (WGS84)")
+    parser.add_argument("--lat", type=float, help="Centre latitude (WGS84); required for --download")
+    parser.add_argument("--lon", type=float, help="Centre longitude (WGS84); required for --download")
     parser.add_argument("--radius", type=float, default=0.15, help="Radius in km (default 0.15)")
     parser.add_argument("--area", type=str, required=True, help="Area name; output goes to <out-dir>")
     parser.add_argument("--out-dir", type=str, default=None,
@@ -1488,9 +1488,13 @@ def main():
     args = parser.parse_args()
     if not (args.download or args.segment or args.extract):
         args.download = args.segment = args.extract = True   # no stage given -> run the full pipeline
+    if args.download and (args.lat is None or args.lon is None):
+        parser.error("--lat and --lon are required for the download stage")
 
     cache_dir = args.out_dir or str(DATA / "gsv_images" / args.area)
-    print(f"\n=== Area '{args.area}': centre ({args.lat}, {args.lon}), radius {args.radius} km -> {cache_dir} ===\n")
+    centre = f"centre ({args.lat}, {args.lon}), radius {args.radius} km" if args.download else "stages: " + \
+        ", ".join(n for n, on in (("segment", args.segment), ("extract", args.extract)) if on)
+    print(f"\n=== Area '{args.area}': {centre} -> {cache_dir} ===\n")
     extractor = GSV_exploitation(cache_dir=cache_dir)
 
     if args.download:
