@@ -19,6 +19,7 @@ from imgui_bundle import hello_imgui, imgui
 from spotter.devui.osm_map import TrajectoryMap
 from spotter.devui.section import Section
 from spotter.devui.sections import default_sections
+from spotter.devui import theme
 from spotter.devui.state import SharedState
 from spotter.paths import CONFIG
 
@@ -57,6 +58,7 @@ class DevUI:
         self.ui = UIContext(shared, tmap)
         self.sections = sections if sections is not None else default_sections()
         self.dev = False                  # False: live view, True: dev workspace
+        self._font = None
         self._need_layout = not INI_PATH.exists()
         self._frames = 0
         self.max_frames: Optional[int] = None
@@ -92,12 +94,23 @@ class DevUI:
         p.ini_filename_use_app_window_title = False
         p.callbacks.post_init = lambda: setattr(imgui.get_io(), "config_flags",
                                                 imgui.get_io().config_flags | imgui.ConfigFlags_.docking_enable.value)
+        p.imgui_window_params.background_color = imgui.ImVec4(0, 0, 0, 1)
+        p.callbacks.load_additional_fonts = self._load_fonts
+        p.callbacks.setup_imgui_style = theme.apply
         p.callbacks.show_gui = self._gui
         p.callbacks.before_exit = self._before_exit
         hello_imgui.run(p)
         if screenshot:
             import cv2
             cv2.imwrite(screenshot, cv2.cvtColor(hello_imgui.final_app_window_screenshot(), cv2.COLOR_RGB2BGR))
+
+    def _load_fonts(self) -> None:
+        """Roboto instead of ImGui's built-in bitmap font; the built-in one stays if the file is missing."""
+        try:
+            self._font = hello_imgui.load_font(theme.FONT, theme.FONT_SIZE)
+        except Exception as e:
+            print("[devui] font not loaded, using the default one:", e)
+            hello_imgui.imgui_default_settings.load_default_font_with_font_awesome_icons()
 
     def _before_exit(self) -> None:
         self._save_settings()
@@ -107,6 +120,15 @@ class DevUI:
 
     # ── frame ──────────────────────────────────────────────────────────────
     def _gui(self) -> None:
+        if self._font is not None:
+            imgui.push_font(self._font)
+        try:
+            self._frame()
+        finally:
+            if self._font is not None:
+                imgui.pop_font()
+
+    def _frame(self) -> None:
         ui = self.ui
         ui.pull()
         if ui.just_reset:
