@@ -27,3 +27,4 @@ features/tests/
 !config/viture_luma_pro.json
 tmp/
 vio/build/
+config/devui.ini

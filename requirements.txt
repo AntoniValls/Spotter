@@ -18,3 +18,6 @@ tqdm
 # LightGlue + SuperPoint: install from source  ->  git clone https://github.com/cvg/LightGlue modules/LightGlue && pip install -e modules/LightGlue
 # Optional: faiss-cpu / onnxruntime (CPU backend), lang-sam (building_seg), hloc (NetVLAD)
 websocket-client
+
+# live dev UI (apps/live.py): Dear ImGui with docking; 1.5.2 is the newest release with a Python 3.10 wheel
+imgui-bundle==1.5.2

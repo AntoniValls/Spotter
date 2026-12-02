@@ -17,8 +17,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / "apps"))
-from live import TrajectoryMap   # noqa: E402  (OSM tile background + lat/lon -> pixel)
+from spotter.devui.osm_map import TrajectoryMap   # noqa: E402  (OSM tile background + lat/lon -> pixel)
 
 COLORS = [(40, 120, 255), (200, 120, 0), (60, 170, 60), (0, 200, 230)]   # BGR: orange, blue, green, yellow (VIO alone is magenta)
 
