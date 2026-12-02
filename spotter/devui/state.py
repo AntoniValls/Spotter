@@ -39,6 +39,7 @@ class SharedState:
         self.error: Optional[str] = None            # tracker process died with this
         self.caps: Dict[str, object] = {}           # source capabilities: {"restart": bool, "total": int | None}
         self.generation = 0                         # +1 at every restart: the UI drops what it accumulated
+        self.params = None                          # spotter.params.Params (UI copy; changes are sent to the tracker)
         self._chan = None
 
     def attach(self, chan) -> None:
@@ -104,3 +105,8 @@ class SharedState:
     def restart(self) -> None:
         if self._chan is not None and self.caps.get("restart"):
             self._chan.cmd.put("restart")
+
+    def send_params(self, changed: dict) -> None:
+        """Apply a parameter change in the tracker process (takes effect on its next frame)."""
+        if self._chan is not None and changed:
+            self._chan.cmd.put(("params", dict(changed)))

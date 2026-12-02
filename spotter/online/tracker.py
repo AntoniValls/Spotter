@@ -30,8 +30,6 @@ from spotter.online.gate import filter_results
 from spotter.geo import haversine_distance
 from spotter.online.kalman import kf_init, kf_predict, kf_predict_directed, kf_pnp_sigma, kf_update
 
-MAX_WALK_MPS = 2.5
-
 
 def intrinsics_from_hfov(width: int, height: int, hfov_deg: float):
     """Pinhole K from horizontal FOV (no distortion). Approximate - calibrate for accuracy."""
@@ -52,29 +50,46 @@ def bgr_to_tensor(img_bgr: np.ndarray, resize: int = 512) -> torch.Tensor:
 
 
 class LiveTracker:
-    def __init__(self, engine, K, dist, frame_hw, mode: str = "gps_on",
-                 search_radius_m: float = 38.0, pnp_margin_m: float = 22.0,
+    def __init__(self, engine, K, dist, frame_hw, params, mode: str = "gps_on",
                  use_kf: bool = True, use_road_graph: bool = True,
-                 global_prefilter_k=None, sigma_q_scale: float = 1.0,
-                 start_latlon: Optional[tuple] = None, percentile_exit: int = 70,
-                 early_exit_candidates: int = 1, vio=None, vio_sigma_m: float = 0.4,
-                 vio_fix_spacing_m: float = 1.0):
+                 start_latlon: Optional[tuple] = None, vio=None):
+        """`params` is a spotter.params.Params: the values are read every frame, so they can change live."""
         assert mode in ("gps_on", "gps_off")
-        self.engine, self.mode = engine, mode
+        self.engine, self.mode, self.P = engine, mode, params
         self.K, self.dist, self.frame_hw = K, dist, frame_hw   # frame_hw = (H, W) the K refers to
-        self.search_radius_m, self.pnp_margin_m = search_radius_m, pnp_margin_m
         self.use_kf, self.use_road_graph = use_kf, use_road_graph
-        if global_prefilter_k is None and use_kf:     # settings of experiments/run_zed.py
-            global_prefilter_k = {"gps_on": 20, "gps_off": 40}[mode]
-        self.global_prefilter_k, self.sigma_q_scale = global_prefilter_k, sigma_q_scale
         self.start_latlon = start_latlon
+        self.vio = vio
 
         engine.neighbour_boosting = False
-        engine.early_exit_candidates = early_exit_candidates
-        engine.calibrate_thresholds(verbose=False, percentile_exit=percentile_exit)
-
-        self.vio, self.vio_sigma_m, self.vio_fix_spacing_m = vio, vio_sigma_m, vio_fix_spacing_m
+        self.apply_params()
+        engine.calibrate_thresholds(verbose=False, percentile_exit=params.percentile_exit)
+        self._calibrated_percentile = params.percentile_exit
         self.reset()
+
+    def apply_params(self) -> None:
+        """Push the values that live inside the engine's models (the rest is read where it is used)."""
+        P, e = self.P, self.engine
+        e.filter_threshold = P.filter_threshold
+        if e.matcher is not None:
+            e.matcher.conf.filter_threshold = P.filter_threshold
+        e.extractor.conf.detection_threshold = P.detection_threshold
+        e.extractor.conf.max_num_keypoints = int(P.max_keypoints)
+        e.early_exit_candidates = int(P.early_exit_candidates)
+        e.pnp_reproj_error, e.pnp_iterations = float(P.pnp_reproj_error), int(P.pnp_iterations)
+        e.prefilter_gap, e.prefilter_min_keep = float(P.prefilter_gap), int(P.prefilter_min_keep)
+
+    def recalibrate_if_needed(self) -> None:
+        """The early-exit percentile changed: recompute the thresholds (takes a few seconds)."""
+        if self.P.percentile_exit != self._calibrated_percentile:
+            self.engine.calibrate_thresholds(verbose=False, percentile_exit=self.P.percentile_exit)
+            self._calibrated_percentile = self.P.percentile_exit
+
+    def _prefilter_k(self):
+        k = int(self.P.prefilter_k)
+        if k > 0:
+            return k
+        return {"gps_on": 20, "gps_off": 40}[self.mode] if self.use_kf else None   # settings of run_zed.py
 
     def reset(self) -> None:
         """Forget the run (filter, alignment, counters) but keep the engine and its calibration."""
@@ -123,18 +138,18 @@ class LiveTracker:
         from spotter.io.vio import fit_yaw
         # one fix per metre walked (VIO distance), not per frame: a 90 s window then spans the whole walk
         # instead of the last ~10 s, which is what the yaw needs (a short baseline gives a noisy heading)
-        if self._vio_fixes and np.hypot(*(np.asarray(vio_xy, float) - self._vio_fixes[-1][1])) < self.vio_fix_spacing_m:
+        if self._vio_fixes and np.hypot(*(np.asarray(vio_xy, float) - self._vio_fixes[-1][1])) < self.P.vio_fix_spacing_m:
             return
         self._vio_fixes.append((t_s, np.asarray(vio_xy, float), np.asarray(en, float), 1.0 / sigma_r ** 2))
-        while self._vio_fixes and t_s - self._vio_fixes[0][0] > 90.0:
+        while self._vio_fixes and t_s - self._vio_fixes[0][0] > self.P.vio_window_s:
             self._vio_fixes.popleft()
-        if len(self._vio_fixes) < 6:
+        if len(self._vio_fixes) < self.P.vio_min_fixes:
             return
         v = np.stack([f[1] for f in self._vio_fixes])
         e = np.stack([f[2] for f in self._vio_fixes])
         w = np.array([f[3] for f in self._vio_fixes])
-        theta, rms, baseline = fit_yaw(v, e, w)
-        if baseline >= 10.0 and rms < 15.0:       # enough walked distance, and the fixes agree with it
+        theta, rms, baseline = fit_yaw(v, e, w, huber_m=self.P.vio_huber_m)
+        if baseline >= self.P.vio_min_baseline_m and rms < self.P.vio_max_rms_m:       # enough walked distance, and the fixes agree with it
             self.vio_theta, self.vio_rms = theta, rms
 
     # ── main entry ─────────────────────────────────────────────────────────
@@ -159,7 +174,7 @@ class LiveTracker:
                 out["reason"] = "waiting for start position"
                 return out
             if self.use_kf:
-                self._init_kf(*start, 20.0)
+                self._init_kf(*start, self.P.kf_init_sigma_m)
             self.last_latlon = start
             self.last_ts_ms = self.last_success_ts_ms = ts_ms
             self.initialised = True
@@ -183,17 +198,17 @@ class LiveTracker:
                 de, dn = c * d_vio[0] - s * d_vio[1], s * d_vio[0] + c * d_vio[1]
                 dist = float(np.hypot(*d_vio))
                 # variance grows with the distance walked, not with time: frame-rate independent
-                self.kf_state = kf_predict_directed(self.kf_state, self.vio_sigma_m * np.sqrt(dist + 1e-3), de, dn)
+                self.kf_state = kf_predict_directed(self.kf_state, self.P.vio_sigma_m * np.sqrt(dist + 1e-3), de, dn)
                 vio_active = True
             elif mode == "gps_off":
                 dt_succ = max((ts_ms - self.last_success_ts_ms) / 1000.0, dt_s) \
                     if self.last_success_ts_ms is not None else dt_s
-                sq = MAX_WALK_MPS * np.sqrt(dt_succ * dt_s) * self.sigma_q_scale
+                sq = self.P.max_walk_mps * np.sqrt(dt_succ * dt_s) * self.P.sigma_q_scale
                 self.kf_state = kf_predict(self.kf_state, sigma_q=sq)
             else:
-                sq = MAX_WALK_MPS * dt_s * self.sigma_q_scale
+                sq = self.P.max_walk_mps * dt_s * self.P.sigma_q_scale
                 if self.running_heading is not None:
-                    speed = min((gps.speed_mps if gps.speed_mps else 1.0), MAX_WALK_MPS)
+                    speed = min((gps.speed_mps if gps.speed_mps else 1.0), self.P.max_walk_mps)
                     th = np.radians(self.running_heading)
                     self.kf_state = kf_predict_directed(self.kf_state, sq, speed * dt_s * np.sin(th),
                                                         speed * dt_s * np.cos(th))
@@ -224,11 +239,13 @@ class LiveTracker:
         res = self.engine.run(
             query_img_path=name, query_img_tensor=tensor, prior_location=prior,
             sequential=seq,
-            search_radius_meters=self.search_radius_m * self.radius_scale + noise,
-            expected_advanced_m=0, use_nearby_images=True, frame_meta=meta,
-            plot=False, verbose=False, global_prefilter_k=self.global_prefilter_k,
+            search_radius_meters=self.P.search_radius_m * self.radius_scale + noise,
+            expected_advanced_m=0, topK=int(self.P.top_k), use_nearby_images=self.P.nearby_images,
+            nearby_max_images=int(self.P.nearby_max_images), frame_meta=meta,
+            plot=False, verbose=False, global_prefilter_k=self._prefilter_k(),
             recent_predictions=list(self.recent_preds) if seq else None,
-            is_in_street=None, prior_heading=self.running_heading)
+            is_in_street=None, prior_heading=self.running_heading,
+            heading_tolerance=self.P.heading_tolerance_deg)
         out["timings_ms"]["engine"] = (time.perf_counter() - t0) * 1000
         if isinstance(res, dict):
             for k, v in res.get("timings_ms", {}).items():
@@ -236,16 +253,17 @@ class LiveTracker:
                     out["timings_ms"][f"engine.{k}"] = v
 
         # jump gate
-        speed = min(((gps.speed_mps if gps and gps.speed_mps else None) or MAX_WALK_MPS) * 1.5, MAX_WALK_MPS)
+        speed = min(((gps.speed_mps if gps and gps.speed_mps else None) or self.P.max_walk_mps) * self.P.gate_speed_factor,
+                    self.P.max_walk_mps)
         if mode == "gps_on":
-            thr = noise + speed * max(dt_s, 0.0) + self.pnp_margin_m if self.last_ts_ms is not None \
-                else noise + self.pnp_margin_m + 1.0
+            thr = noise + speed * max(dt_s, 0.0) + self.P.pnp_margin_m if self.last_ts_ms is not None \
+                else noise + self.P.pnp_margin_m + 1.0
         elif vio_active:
             # the prior already moves with the VIO: it can only be off by its own uncertainty plus the PnP error
-            thr = self.pnp_margin_m + 3.0 * float(np.sqrt(max(self.kf_state["P"][0, 0], self.kf_state["P"][1, 1])))
+            thr = self.P.pnp_margin_m + self.P.gate_vio_sigmas * float(np.sqrt(max(self.kf_state["P"][0, 0], self.kf_state["P"][1, 1])))
         else:
-            thr = speed * max((ts_ms - self.last_success_ts_ms) / 1000.0, 0.0) + self.pnp_margin_m \
-                if self.last_success_ts_ms is not None else self.search_radius_m
+            thr = speed * max((ts_ms - self.last_success_ts_ms) / 1000.0, 0.0) + self.P.pnp_margin_m \
+                if self.last_success_ts_ms is not None else self.P.search_radius_m
         plat, plon = res.get("lat", float("nan")), res.get("lon", float("nan"))
         finite = np.isfinite(plat) and np.isfinite(plon)
         jump = haversine_distance(prior[0], prior[1], plat, plon) if finite else float("inf")
@@ -257,9 +275,10 @@ class LiveTracker:
             pe, pn, zone, ns = latlon_to_utm(plat, plon)
             out["raw_lat"], out["raw_lon"] = plat, plon
             if self.use_kf:
-                sr = kf_pnp_sigma(res)
+                sr = kf_pnp_sigma(res, scale=self.P.kf_pnp_scale, sigma_min=self.P.kf_pnp_sigma_min,
+                                   sigma_max=self.P.kf_pnp_sigma_max)
                 if self.kf_state is None:
-                    self.kf_state = kf_init(pe, pn, sigma_p0=max(sr * 2, 20.0))
+                    self.kf_state = kf_init(pe, pn, sigma_p0=max(sr * 2, self.P.kf_init_sigma_m))
                     self.kf_zone, self.kf_northern = zone, (ns == "north")
                 self.kf_state = kf_update(self.kf_state, [pe, pn], sr)
                 if vio_xy is not None:
@@ -269,12 +288,12 @@ class LiveTracker:
                 olat, olon = plat, plon
             self.last_latlon, self.last_success_ts_ms = (olat, olon), ts_ms
             self.n_success += 1
-            self.radius_scale = max(0.5, self.radius_scale * 0.85)
+            self.radius_scale = max(self.P.radius_min_scale, self.radius_scale * self.P.radius_shrink)
             if seq and self.engine._gsv_graph is not None:
                 self.recent_preds.append((olat, olon, self.engine._compute_node((olat, olon))))
             out.update(success=True, lat=olat, lon=olon, reason="ok")
         else:
-            self.radius_scale = min(2.0, self.radius_scale * 1.3)
+            self.radius_scale = min(self.P.radius_max_scale, self.radius_scale * self.P.radius_grow)
             out["reason"] = reason
         if isinstance(res, dict) and "debug_q_xy" in res:
             out["match_dbg"] = {k: res[k] for k in ("debug_q_xy", "debug_r_xy", "debug_sources", "debug_inlier_mask")}

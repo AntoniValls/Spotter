@@ -1,0 +1,50 @@
+# Spotter live-runner parameters (spotter/params.py lists every one with its range and tooltip).
+# Edit here or in the dev UI (Config menu -> Save). Command-line flags override these.
+Tracker/Search:
+  search_radius_m: 15.0
+  radius_shrink: 0.85
+  radius_grow: 1.3
+  radius_min_scale: 0.5
+  radius_max_scale: 2.0
+  heading_tolerance_deg: 120.0
+Tracker/Candidates:
+  prefilter_k: 0
+  prefilter_gap: 0.03
+  prefilter_min_keep: 5
+  top_k: 40
+  nearby_images: true
+  nearby_max_images: 8
+Tracker/Gate:
+  pnp_margin_m: 22.0
+  max_walk_mps: 2.5
+  gate_speed_factor: 1.5
+  gate_vio_sigmas: 3.0
+Tracker/Kalman:
+  kf_init_sigma_m: 20.0
+  sigma_q_scale: 1.0
+  kf_pnp_scale: 3.0
+  kf_pnp_sigma_min: 2.0
+  kf_pnp_sigma_max: 50.0
+VIO/Motion model:
+  vio_sigma_m: 0.4
+VIO/Alignment:
+  vio_fix_spacing_m: 1.0
+  vio_window_s: 90.0
+  vio_min_fixes: 6
+  vio_min_baseline_m: 10.0
+  vio_max_rms_m: 15.0
+  vio_huber_m: 8.0
+Engine/Matching:
+  filter_threshold: 0.1
+  detection_threshold: 0.1
+  max_keypoints: 1024
+  pnp_reproj_error: 12.0
+  pnp_iterations: 150
+  early_exit_candidates: 1
+  percentile_exit: 70
+Engine/Database:
+  spatial_filter: graph
+  neighbour_radius_m: 20.0
+  neighbour_max_heading_deg: 45.0
+  gsv_graph_radius_m: 18.0
+  osm_area: 750

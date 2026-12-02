@@ -29,6 +29,7 @@ import numpy as np
 from spotter.io.frames import Frame, FrameSource, OpenCVFrameSource, open_sequence
 from spotter.io.gps import FixedGPS, SensorServerGPS
 from spotter.online.tracker import LiveTracker, intrinsics_from_hfov
+from spotter.params import DEFAULT_PATH, Params
 
 
 class LatestFrame(FrameSource):
@@ -138,19 +139,21 @@ def build_parser():
     ap.add_argument("--no-display", action="store_true",
                     help="headless: no UI window, text report every --report-every frames (e.g. over ssh)")
     ap.add_argument("--log-csv", help="write per-frame results here")
-    ap.add_argument("--radius", type=float, default=38.0)
-    ap.add_argument("--prefilter-k", type=int, default=None,
-                    help="NetVLAD prefilter size (default: paper setting, 40 gps_off / 20 gps_on with the KF)")
+    ap.add_argument("--config", default=str(DEFAULT_PATH),
+                    help="parameter file (spotter/params.py lists them all); edited and saved from the dev UI too")
+    ap.add_argument("--radius", type=float, default=None, help="override search_radius_m of the config file")
+    ap.add_argument("--prefilter-k", type=int, default=None, help="override prefilter_k of the config file")
     ap.add_argument("--vio", help="VIO poses CSV (vio/vio_replay) used as the motion model instead of the "
                                   "random walk, gps_off only")
-    ap.add_argument("--vio-sigma", type=float, default=0.4,
-                    help="VIO drift: position std grows as sigma*sqrt(distance walked), m/sqrt(m)")
+    ap.add_argument("--vio-sigma", type=float, default=None, help="override vio_sigma_m of the config file")
+    ap.add_argument("--spatial-filter", choices=["euclidean", "graph"], default=None,
+                    help="override spatial_filter of the config file")
     ap.add_argument("--no-kf", action="store_true")
     ap.add_argument("--cpu", action="store_true")
     return ap
 
 
-def run_tracker(args, chan=None):
+def run_tracker(args, chan=None, values=None):
     """Load the database, open the source and run the tracker until the source ends or `chan.stop` is set.
 
     chan=None: headless (text report). With a Channel (UI mode) this runs in its own process and publishes
@@ -159,7 +162,7 @@ def run_tracker(args, chan=None):
     from spotter.devui.ipc import Publisher
     pub = Publisher(chan) if chan is not None else None
     try:
-        _run_tracker(args, pub)
+        _run_tracker(args, pub, values)
     except SystemExit as e:                      # argument/setup errors: show them in the window too
         if pub:
             pub.error(str(e.code))
@@ -171,13 +174,17 @@ def run_tracker(args, chan=None):
             pub.error(f"{type(e).__name__}: {e}")
 
 
-def _run_tracker(args, pub):
+def _run_tracker(args, pub, values):
+    from spotter.params import Params
+    P = Params(values)
     if pub:
         pub.status("loading the database ...")
     from spotter.online.engine import Spotter
     engine = Spotter(features_folder=args.features, building_restriction=False, use_netvlad=True,
-                     detection_threhold=0.1, filter_threshold=0.1, force_cpu=args.cpu)
-    engine.load_database()
+                     detection_threhold=P.detection_threshold, filter_threshold=P.filter_threshold, force_cpu=args.cpu)
+    road_graph = P.spatial_filter == "graph" and args.mode == "gps_off"
+    engine.load_database(neighbour_radius_m=P.neighbour_radius_m, neighbour_max_heading_deg=P.neighbour_max_heading_deg,
+                         gsv_graph_radius_m=P.gsv_graph_radius_m, osm_area=int(P.osm_area), build_graph=road_graph)
 
     gps = None
     if args.sequence:
@@ -217,9 +224,8 @@ def _run_tracker(args, pub):
         from spotter.io.vio import VioTrack
         vio = VioTrack(args.vio)
         print(f"VIO: {len(vio.t)} poses, {vio.t[0]:.1f}-{vio.t[-1]:.1f} s")
-    tracker = LiveTracker(engine, K, dist, hw, mode=args.mode, search_radius_m=args.radius,
-                          use_kf=not args.no_kf, start_latlon=start, vio=vio, vio_sigma_m=args.vio_sigma,
-                          global_prefilter_k=args.prefilter_k)
+    tracker = LiveTracker(engine, K, dist, hw, P, mode=args.mode, use_kf=not args.no_kf,
+                          use_road_graph=road_graph, start_latlon=start, vio=vio)
 
     writer = fh = None
     if args.log_csv:
@@ -242,11 +248,15 @@ def _run_tracker(args, pub):
                 if pub.stop.is_set():
                     break
                 for c in pub.commands():
-                    if c == "step" and pub.paused.is_set():
+                    if isinstance(c, tuple) and c[0] == "params":       # live change from the config panels
+                        P.update(c[1])
+                        tracker.apply_params()
+                    elif c == "step" and pub.paused.is_set():
                         steps += 1
                     elif c == "restart" and total_frames is not None:
                         source.reset()
                         tracker.reset()
+                        tracker.recalibrate_if_needed()                  # percentile_exit may have changed
                         times.clear()
                         eof = False
                         pub.restart()
@@ -318,15 +328,26 @@ def _run_tracker(args, pub):
         pub.finished()
 
 
+def load_params(args):
+    """config file, then the command-line overrides."""
+    params = Params.load(args.config)
+    for flag, key in (("radius", "search_radius_m"), ("prefilter_k", "prefilter_k"),
+                      ("vio_sigma", "vio_sigma_m"), ("spatial_filter", "spatial_filter")):
+        if getattr(args, flag) is not None:
+            params.set(key, getattr(args, flag))
+    return params
+
+
 def main():
     args = build_parser().parse_args()
+    params = load_params(args)
     use_ui = not args.no_display
     if use_ui and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         print("No display found: running headless (text report).")
         use_ui = False
     if not use_ui:
         print("Running - Ctrl-C to stop.")
-        run_tracker(args, None)
+        run_tracker(args, None, params.to_dict())
         return
 
     import multiprocessing as mp
@@ -337,7 +358,7 @@ def main():
 
     ctx = mp.get_context("spawn")                # a clean process: CUDA must not be inherited
     chan = Channel(ctx)
-    proc = ctx.Process(target=run_tracker, args=(args, chan), name="tracker")
+    proc = ctx.Process(target=run_tracker, args=(args, chan, params.to_dict()), name="tracker")
     proc.start()                                 # loads the database while the window and the map come up
     info = {"mode": args.mode, "database": Path(args.features).parent.name,
             "source": Path(args.sequence).name if args.sequence else str(args.device)}
@@ -345,6 +366,7 @@ def main():
         info["VIO"] = Path(args.vio).name
     shared = SharedState(info)
     shared.attach(chan)
+    shared.params = params                       # the config panels edit this copy and send the changes
     tmap = TrajectoryMap(db_latlon_from_features(args.features))
     print("Running - F11 opens the dev UI, Esc quits.")
     try:

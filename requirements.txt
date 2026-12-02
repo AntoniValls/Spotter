@@ -21,3 +21,4 @@ websocket-client
 
 # live dev UI (apps/live.py): Dear ImGui with docking; 1.5.2 is the newest release with a Python 3.10 wheel
 imgui-bundle==1.5.2
+pyyaml

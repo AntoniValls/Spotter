@@ -43,6 +43,7 @@ python apps/build_database.py --help
 ```
 
 ## Config
+- `config/spotter.yaml`: every tunable of the live runner (search radius, gate, Kalman, VIO, matching ...; `spotter/params.py` lists them with ranges and tooltips). Edit it, or change values live in the dev UI (Config menu) and press Save; command-line flags (`--radius`, `--prefilter-k`, `--vio-sigma`, `--spatial-filter`) override it. `--config` selects another file.
 - `config/api_keys.env` (gitignored; copy from `api_keys.env.example`): one `NAME=value` per service, read through
   `spotter.apikeys.get_api_key`. Currently `GOOGLE_CLOUD_API_KEY` (Street View Static + Geocoding, used by the DB build).
 - `config/viture_luma_pro.json`: Viture camera intrinsics + radtan distortion (from the Kalibr calibration in SmartGaze3).

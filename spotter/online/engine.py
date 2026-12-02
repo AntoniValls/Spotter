@@ -139,6 +139,10 @@ class Spotter:
         # Early exit parameters
         self.early_exit_candidates = 3
         self.early_exit_min_matches = 15 # can be auto-calibrated
+        self.pnp_reproj_error = 12.0     # PnP RANSAC threshold (px); the live runner sets these from its Params
+        self.pnp_iterations = 150
+        self.prefilter_gap = 0.03        # NetVLAD prefilter: cut at the first similarity gap above this
+        self.prefilter_min_keep = 5
         self.min_matches_threshold = 10  # can be auto-calibrated
 
         # Neighbour boosting
@@ -154,98 +158,9 @@ class Spotter:
         self._recent_predictions = None
 
     # Database loading 
-    def load_database(
-        self,
-        neighbour_radius_m: float = 20.0,
-        neighbour_max_heading_deg: float = 45.0,
-        gsv_graph_radius_m: float = 18.0,      
-        osm_center: tuple = None,
-        osm_area: int = 750,
-        ) -> int:
-        """
-        Load all pkl files into RAM in parallel, then build:
-          _db_coords        [N, 2] lat/lon array
-          _db_headings      [N]    heading array
-          _db_neighbours    index → list[neighbour indices]  (O(N²) once)
-          _db_path_to_idx   pkl_path → index  (O(1) lookups)
-        """
-
-        all_files = [
-            os.path.join(self.features_folder, f)
-            for f in os.listdir(self.features_folder)
-            if f.endswith(".pkl")
-        ]
-        print(f"Loading {len(all_files)} pkl files into RAM …")
-
-        loaded = []
-        with ThreadPoolExecutor(max_workers=self.n_io_workers) as ex:
-            futures = {ex.submit(load_pkl, p): p for p in all_files}
-            for fut in as_completed(futures):
-                result = fut.result()
-                if result is not None:
-                    loaded.append(result)
-
-        self._database = loaded
-        
-        # Pre-build coordinate array for vectorised proximity filter
-        coords, headings = [], []
-        for rec in self._database:
-            parsed = parse_feature_filename(Path(rec["pkl_path"]).name)
-            if parsed:
-                coords.append([parsed[0], parsed[1]])
-            else:
-                info = rec["image_info"]
-                coords.append([float(info.get("lat", 0)), float(info.get("lon", 0))])
-            headings.append(float(rec["image_info"].get("heading", 0)))
-        self._db_coords = np.array(coords, dtype=np.float64)  # [N, 2]
-        self._db_headings = np.array(headings, dtype=np.float64)   # [N]
-
-        # Neighbour index
-        self._db_path_to_idx = {
-            rec["pkl_path"]: i for i, rec in enumerate(self._database)
-        }
-
-        print(f"Building neighbour index "
-              f"(radius={neighbour_radius_m}m, "
-              f"heading±{neighbour_max_heading_deg}°) …")
- 
-        N    = len(self._database)
-        lats = np.radians(self._db_coords[:, 0])   # [N]
-        lons = np.radians(self._db_coords[:, 1])   # [N]
- 
-        # Pairwise haversine via broadcasting  [N, N]
-        dlat = lats[:, None] - lats[None, :]       # [N, N]
-        dlon = lons[:, None] - lons[None, :]
-        a    = (np.sin(dlat / 2) ** 2
-                + np.cos(lats[:, None]) * np.cos(lats[None, :])
-                * np.sin(dlon / 2) ** 2)
-        dist_mat = 6_371_000.0 * 2 * np.arcsin(np.sqrt(np.clip(a, 0, 1)))  # [N, N]
- 
-        # Pairwise heading difference  [N, N]
-        hdiff_mat = np.abs(
-            (self._db_headings[:, None] - self._db_headings[None, :] + 180) % 360 - 180
-        )
- 
-        # Mask: within radius AND heading tolerance, excluding self
-        mask_mat = (
-            (dist_mat <= neighbour_radius_m)
-            & (hdiff_mat <= neighbour_max_heading_deg)
-        )
-        np.fill_diagonal(mask_mat, False)
- 
-        # Store neighbours pre-sorted by distance so _get_neighbours is O(1)
-        self._db_neighbours = {}
-        for i in range(N):
-            idxs = np.where(mask_mat[i])[0]
-            if len(idxs):
-                order = np.argsort(dist_mat[i, idxs])
-                self._db_neighbours[i] = idxs[order].tolist()
-            else:
-                self._db_neighbours[i] = []
-
-        n_with_nb = sum(1 for v in self._db_neighbours.values() if v)
-        print(f"Database ready: {N} references, {n_with_nb} have ≥1 neighbour.")
-        
+    def _build_gsv_graph(self, gsv_graph_radius_m: float, osm_center, osm_area: int) -> None:
+        """Street graph of the panorama positions (edges where a road connects them), for the road-graph
+        spatial filter of GPS-free tracking. Downloads the OSM roads of the area (cached on disk)."""
         # ── GSV street graph ──────────────────────────────────────────────
         print(f"Building GSV street graph (connection radius={gsv_graph_radius_m}m) ...")
 
@@ -491,6 +406,106 @@ class Spotter:
         #     print(f"    node {i} → node {j}: {d:.1f}m")
 
         #plot_gsv_graph(self)
+
+    def load_database(
+        self,
+        neighbour_radius_m: float = 20.0,
+        neighbour_max_heading_deg: float = 45.0,
+        gsv_graph_radius_m: float = 18.0,      
+        osm_center: tuple = None,
+        osm_area: int = 750,
+        build_graph: bool = True,
+        ) -> int:
+        """
+        Load all pkl files into RAM in parallel, then build:
+          _db_coords        [N, 2] lat/lon array
+          _db_headings      [N]    heading array
+          _db_neighbours    index → list[neighbour indices]  (O(N²) once)
+          _db_path_to_idx   pkl_path → index  (O(1) lookups)
+        """
+
+        all_files = [
+            os.path.join(self.features_folder, f)
+            for f in os.listdir(self.features_folder)
+            if f.endswith(".pkl")
+        ]
+        print(f"Loading {len(all_files)} pkl files into RAM …")
+
+        loaded = []
+        with ThreadPoolExecutor(max_workers=self.n_io_workers) as ex:
+            futures = {ex.submit(load_pkl, p): p for p in all_files}
+            for fut in as_completed(futures):
+                result = fut.result()
+                if result is not None:
+                    loaded.append(result)
+
+        self._database = loaded
+        
+        # Pre-build coordinate array for vectorised proximity filter
+        coords, headings = [], []
+        for rec in self._database:
+            parsed = parse_feature_filename(Path(rec["pkl_path"]).name)
+            if parsed:
+                coords.append([parsed[0], parsed[1]])
+            else:
+                info = rec["image_info"]
+                coords.append([float(info.get("lat", 0)), float(info.get("lon", 0))])
+            headings.append(float(rec["image_info"].get("heading", 0)))
+        self._db_coords = np.array(coords, dtype=np.float64)  # [N, 2]
+        self._db_headings = np.array(headings, dtype=np.float64)   # [N]
+
+        # Neighbour index
+        self._db_path_to_idx = {
+            rec["pkl_path"]: i for i, rec in enumerate(self._database)
+        }
+
+        print(f"Building neighbour index "
+              f"(radius={neighbour_radius_m}m, "
+              f"heading±{neighbour_max_heading_deg}°) …")
+ 
+        N    = len(self._database)
+        lats = np.radians(self._db_coords[:, 0])   # [N]
+        lons = np.radians(self._db_coords[:, 1])   # [N]
+ 
+        # Pairwise haversine via broadcasting  [N, N]
+        dlat = lats[:, None] - lats[None, :]       # [N, N]
+        dlon = lons[:, None] - lons[None, :]
+        a    = (np.sin(dlat / 2) ** 2
+                + np.cos(lats[:, None]) * np.cos(lats[None, :])
+                * np.sin(dlon / 2) ** 2)
+        dist_mat = 6_371_000.0 * 2 * np.arcsin(np.sqrt(np.clip(a, 0, 1)))  # [N, N]
+ 
+        # Pairwise heading difference  [N, N]
+        hdiff_mat = np.abs(
+            (self._db_headings[:, None] - self._db_headings[None, :] + 180) % 360 - 180
+        )
+ 
+        # Mask: within radius AND heading tolerance, excluding self
+        mask_mat = (
+            (dist_mat <= neighbour_radius_m)
+            & (hdiff_mat <= neighbour_max_heading_deg)
+        )
+        np.fill_diagonal(mask_mat, False)
+ 
+        # Store neighbours pre-sorted by distance so _get_neighbours is O(1)
+        self._db_neighbours = {}
+        for i in range(N):
+            idxs = np.where(mask_mat[i])[0]
+            if len(idxs):
+                order = np.argsort(dist_mat[i, idxs])
+                self._db_neighbours[i] = idxs[order].tolist()
+            else:
+                self._db_neighbours[i] = []
+
+        n_with_nb = sum(1 for v in self._db_neighbours.values() if v)
+        print(f"Database ready: {N} references, {n_with_nb} have ≥1 neighbour.")
+        
+        # ── GSV street graph (only for the road-graph spatial filter) ──────
+        if build_graph:
+            self._build_gsv_graph(gsv_graph_radius_m, osm_center, osm_area)
+        else:
+            self._gsv_graph = None
+            print("Road graph skipped (Euclidean spatial filter).")
 
         # ── Pre-compute global descriptors for fast pre-filtering ─────────
         # Mean-pool each reference's SuperPoint descriptors → [256] unit vector.
@@ -1224,8 +1239,8 @@ class Spotter:
         global_prefilter_k: Optional[int],
         _t: dict,
         verbose: bool,
-        sim_gap_threshold: float = 0.03,
-        min_keep: int = 5,
+        sim_gap_threshold: Optional[float] = None,    # None: self.prefilter_gap
+        min_keep: Optional[int] = None,               # None: self.prefilter_min_keep
     ) -> list:
         """Rank candidates by global descriptor similarity and keep a confident
         top set.
@@ -1242,6 +1257,8 @@ class Spotter:
         """
         if global_prefilter_k is None or self._global_descs is None:
             return candidates_db
+        sim_gap_threshold = self.prefilter_gap if sim_gap_threshold is None else sim_gap_threshold
+        min_keep = self.prefilter_min_keep if min_keep is None else min_keep
         _t0 = time.perf_counter()
         cand_idxs = np.array([
             self._db_path_to_idx[r["pkl_path"]]
@@ -1963,8 +1980,8 @@ class Spotter:
                 cameraMatrix=K,
                 distCoeffs=distCoeffs,
                 flags=cv2.SOLVEPNP_SQPNP,
-                reprojectionError=12.0,
-                iterationsCount=150,
+                reprojectionError=self.pnp_reproj_error,
+                iterationsCount=self.pnp_iterations,
                 confidence=0.99
             )
 
@@ -2175,8 +2192,8 @@ class Spotter:
             cameraMatrix=K,
             distCoeffs=distCoeffs,
             flags=cv2.SOLVEPNP_SQPNP,
-            reprojectionError=12.0,
-            iterationsCount=150,
+            reprojectionError=self.pnp_reproj_error,
+            iterationsCount=self.pnp_iterations,
             confidence=0.99,
         )
 
