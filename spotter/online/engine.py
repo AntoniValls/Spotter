@@ -947,6 +947,8 @@ class Spotter:
             "inliers": num_inliers,
             "debug_q_inliners": q_xy[inlier_mask],
             "debug_q_outliners": q_xy[~inlier_mask],
+            "debug_q_xy": q_xy, "debug_r_xy": r_xy_final,          # matches (query 512-px frame / reference image px)
+            "debug_sources": list(final_sources), "debug_inlier_mask": inlier_mask,
             "reproj_rmse_px": rmse,
             "combined_score": float(best_combined_score), # score based on match quality, number of matches, and neighbourhood consistency
             "confidence_score": rmse/num_inliers**2, # rmse/len(inliers)^2

@@ -227,7 +227,10 @@ class LiveTracker:
         else:
             self.radius_scale = min(2.0, self.radius_scale * 1.3)
             out["reason"] = reason
-        for k in ("inliers", "reproj_rmse_px", "confidence_score"):
+        if isinstance(res, dict) and "debug_q_xy" in res:
+            out["match_dbg"] = {k: res[k] for k in ("debug_q_xy", "debug_r_xy", "debug_sources", "debug_inlier_mask")}
+        out["prop_lat"], out["prop_lon"] = (plat, plon) if finite else (None, None)   # proposed (PnP), gated or not
+        for k in ("inliers", "reproj_rmse_px", "confidence_score", "matches", "reference_matches", "reference_file"):
             if isinstance(res, dict) and k in res:
                 out[k] = res[k]
         self.last_ts_ms = ts_ms

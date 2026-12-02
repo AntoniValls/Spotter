@@ -154,6 +154,56 @@ def compose(frame, tmap, h=720):
     return np.hstack([f, tmap])
 
 
+def matching_image(frame_bgr, r, features_dir, n_frame, ts_ms):
+    """Viture frame (left) | best GSV reference (right) with the LightGlue matches:
+    green = PnP inliers, red = outliers. Proposed / corrected position written on top."""
+    h, w = frame_bgr.shape[:2]
+    s = 512 / max(h, w)
+    q = cv2.resize(frame_bgr, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+    ref_pkl = r.get("reference_file")
+    dbg = r.get("match_dbg")
+    ref = None
+    if ref_pkl and dbg is not None:
+        stem = Path(str(ref_pkl)).stem.replace("features_", "")
+        ref = cv2.imread(str(Path(features_dir).parent / "images" / (stem + ".jpg")))
+    if ref is None:
+        canvas = np.full((q.shape[0] + 90, q.shape[1], 3), 30, np.uint8)
+        canvas[90:] = q
+        cv2.putText(canvas, "no matching available: " + str(r["reason"])[:70], (8, 24),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 120, 255), 1, cv2.LINE_AA)
+        return canvas
+    ref_h = 512
+    rs = ref_h / ref.shape[0]
+    ref = cv2.resize(ref, (round(ref.shape[1] * rs), ref_h), interpolation=cv2.INTER_AREA)
+    H = max(q.shape[0], ref.shape[0])
+    body = np.full((H, q.shape[1] + ref.shape[1], 3), 20, np.uint8)
+    body[:q.shape[0], :q.shape[1]] = q
+    body[:ref.shape[0], q.shape[1]:] = ref
+    sel = [i for i, src in enumerate(dbg["debug_sources"]) if src == "best"]
+    inl = dbg["debug_inlier_mask"]
+    for i in sorted(sel, key=lambda i: inl[i]):                    # draw inliers last (on top)
+        a = dbg["debug_q_xy"][i]
+        b = dbg["debug_r_xy"][i]
+        pa = (int(a[0]), int(a[1]))
+        pb = (int(b[0] * rs) + q.shape[1], int(b[1] * rs))
+        col = (0, 220, 0) if inl[i] else (60, 60, 255)
+        cv2.line(body, pa, pb, col, 1, cv2.LINE_AA)
+        cv2.circle(body, pa, 2, col, -1)
+        cv2.circle(body, pb, 2, col, -1)
+    f = lambda a, b: f"{a:.6f}, {b:.6f}" if a is not None else "--"
+    lines = [f"frame {n_frame}  t={ts_ms / 1000:.1f}s   ref: {Path(str(ref_pkl)).stem.replace('features_image_', '')[:48]}",
+             f"matches {r.get('matches')} (best ref {r.get('reference_matches')})  inliers {r.get('inliers')}  "
+             f"rmse {r.get('reproj_rmse_px', float('nan')):.2f}px    shown: {len(sel)} ({int(inl[sel].sum())} inliers)",
+             f"proposed : {f(r.get('prop_lat'), r.get('prop_lon'))}   jump {r.get('jump_m', float('nan')):.1f} m "
+             f"(limit {r.get('jump_thr_m', float('nan')):.1f})",
+             f"corrected: {f(r['lat'], r['lon'])}   [{r['reason'][:48]}]"]
+    head = np.full((100, body.shape[1], 3), 30, np.uint8)
+    for i, t in enumerate(lines):
+        cv2.putText(head, t, (8, 20 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                    (0, 220, 0) if r["success"] else (0, 160, 255), 1, cv2.LINE_AA)
+    return np.vstack([head, body])
+
+
 def overlay(img, r, fps, args, tr):
     h = img.shape[0]
     ok = r["success"]
@@ -187,6 +237,13 @@ def main():
     ap.add_argument("--start", help="lat,lon start position for gps_off (default: first GPS fix)")
     ap.add_argument("--realtime", action="store_true", help="sequence: replay at recorded speed")
     ap.add_argument("--num-frames", type=int)
+    ap.add_argument("--report-every", type=int, default=30,
+                    help="no-display: print a detailed report (matching, proposed, corrected position) every N frames")
+    ap.add_argument("--match-every", type=int, default=0,
+                    help="every N frames save the query | best-GSV-reference matching image to tmp/matching/ "
+                         "(and show it in a window unless --no-display)")
+    ap.add_argument("--plot-traj", action="store_true",
+                    help="show the live window with the camera frame and the trajectory on the OSM map (every frame)")
     ap.add_argument("--no-display", action="store_true")
     ap.add_argument("--log-csv", help="write per-frame results here")
     ap.add_argument("--radius", type=float, default=38.0)
@@ -243,7 +300,7 @@ def main():
         writer.writerow(["frame", "ts_ms", "success", "lat", "lon", "raw_lat", "raw_lon",
                          "reason", "total_ms", "engine_ms"])
 
-    tmap = TrajectoryMap(engine._db_coords) if not args.no_display else None
+    tmap = TrajectoryMap(engine._db_coords) if (args.plot_traj and not args.no_display) else None
     print("Running - press q in the window (or Ctrl-C) to stop.")
     times = deque(maxlen=30)
     try:
@@ -258,13 +315,29 @@ def main():
                                  r.get("raw_lat"), r.get("raw_lon"), r["reason"],
                                  f"{r['timings_ms'].get('total', 0):.1f}",
                                  f"{r['timings_ms'].get('engine', 0):.1f}"])
-            if not args.no_display:
+            if args.match_every and fr.index % args.match_every == 0:
+                from spotter.paths import TMP
+                mimg = matching_image(fr.image_bgr, r, args.features, fr.index, fr.ts_ms)
+                (TMP / "matching").mkdir(parents=True, exist_ok=True)
+                cv2.imwrite(str(TMP / "matching" / f"frame_{fr.index:05d}.png"), mimg)
+                if not args.no_display:
+                    cv2.imshow("Matching", mimg)
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        break
+            if tmap is not None:
                 cv2.imshow("Spotter", compose(overlay(fr.image_bgr.copy(), r, fps, args, tracker), tmap.draw(r)))
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
-            elif fr.index % 30 == 0:
-                print(f"[{fr.index}] {fps:.1f} FPS  ok={tracker.n_success}/{tracker.n_frames}  "
-                      f"{r['lat']}, {r['lon']}  {r['reason']}")
+            elif fr.index % args.report_every == 0:
+                f = lambda a, b: f"{a:.6f}, {b:.6f}" if a is not None else "--"
+                print(f"[{fr.index}] t={fr.ts_ms / 1000:.1f}s  {fps:.1f} FPS  ok={tracker.n_success}/{tracker.n_frames}  "
+                      f"radius x{tracker.radius_scale:.2f}\n"
+                      f"    matching : ref={Path(str(r.get('reference_file', '--'))).name}  "
+                      f"matches={r.get('matches', '--')} (ref {r.get('reference_matches', '--')})  "
+                      f"inliers={r.get('inliers', '--')}  rmse={r.get('reproj_rmse_px', float('nan')):.2f}px\n"
+                      f"    proposed : {f(r.get('prop_lat'), r.get('prop_lon'))}   "
+                      f"(prior {f(*r.get('prior', (None, None)))}, jump {r.get('jump_m', float('nan')):.1f} m / thr {r.get('jump_thr_m', float('nan')):.1f} m)\n"
+                      f"    corrected: {f(r['lat'], r['lon'])}   [{r['reason']}]")
     except KeyboardInterrupt:
         pass
     finally:
@@ -273,8 +346,7 @@ def main():
             gps.close()
         if fh:
             fh.close()
-        if not args.no_display:
-            cv2.destroyAllWindows()
+        cv2.destroyAllWindows()
     print(f"Done: {tracker.n_success}/{tracker.n_frames} localized"
           + (f", mean {len(times)/sum(times):.1f} FPS (last 30)" if times else ""))
 
