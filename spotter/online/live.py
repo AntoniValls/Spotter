@@ -136,6 +136,9 @@ def build_parser():
                     help="headless only: print a detailed report (matching, proposed, corrected position) every N frames")
     ap.add_argument("--match-every", type=int, default=0,
                     help="every N frames save the query | best-GSV-reference matching image to tmp/matching/")
+    ap.add_argument("--report-png", default=None,
+                    help="headless runs write a report plot (trajectory on OSM + FPS and success statistics) at the end; "
+                         "default tmp/run_<recording>_<date>.png")
     ap.add_argument("--no-display", action="store_true",
                     help="headless: no UI window, text report every --report-every frames (e.g. over ssh)")
     ap.add_argument("--log-csv", help="write per-frame results here")
@@ -239,6 +242,8 @@ def _run_tracker(args, pub, values):
         pub.caps({"restart": total_frames is not None, "total": total_frames})
         pub.status("running")
     times = deque(maxlen=30)
+    records = []                                 # headless: one light record per frame, for the end-of-run report plot
+    t_loop = [None]
 
     def loop():
         steps = 0                                # frames still owed to "step" presses while paused
@@ -267,6 +272,8 @@ def _run_tracker(args, pub, values):
                 if pub.paused.is_set():
                     steps -= 1
             fr = source.read()
+            if t_loop[0] is None:
+                t_loop[0] = time.perf_counter()
             if fr is None:                       # end of the recording / camera failure
                 if pub is None:
                     break
@@ -288,6 +295,12 @@ def _run_tracker(args, pub, values):
                 mimg = matching_image(fr.image_bgr, r, args.features, fr.index, fr.ts_ms)
                 (TMP / "matching").mkdir(parents=True, exist_ok=True)
                 cv2.imwrite(str(TMP / "matching" / f"frame_{fr.index:05d}.png"), mimg)
+            if pub is None:
+                records.append({"index": fr.index, "ts_ms": fr.ts_ms, "success": bool(r["success"]), "lat": r["lat"],
+                                "lon": r["lon"], "raw_lat": r.get("raw_lat"), "raw_lon": r.get("raw_lon"),
+                                "reason": r["reason"], "inliers": r.get("inliers"), "reproj_rmse_px": r.get("reproj_rmse_px"),
+                                "jump_m": r.get("jump_m"), "total_ms": r["timings_ms"].get("total", 0.0),
+                                "engine_ms": r["timings_ms"].get("engine", 0.0)})
             if pub is not None:
                 from spotter.devui.state import Snapshot
                 h, w = fr.image_bgr.shape[:2]
@@ -326,6 +339,30 @@ def _run_tracker(args, pub, values):
           + (f", mean {len(times)/sum(times):.1f} FPS (last 30)" if times else ""))
     if pub:
         pub.finished()
+    elif records:                                # headless: a plot to look at afterwards
+        try:
+            from datetime import datetime
+            from spotter.devui.osm_map import db_latlon_from_features
+            from spotter.online.report import save_run_report
+            from spotter.paths import TMP
+            name = Path(args.sequence).name if args.sequence else f"camera{args.device}"
+            out = args.report_png or str(TMP / f"run_{name}_{datetime.now():%Y%m%d_%H%M%S}.png")
+            info = [("database", Path(args.features).parent.name), ("mode", args.mode)]
+            if args.mode == "gps_off":
+                info.append(("spatial filter", P.spatial_filter if road_graph or P.spatial_filter == "euclidean" else "euclidean"))
+            info.append(("search radius", f"{P.search_radius_m:g} m (x adaptive)"))
+            if args.vio:
+                info.append(("VIO", f"{Path(args.vio).name}, drift {P.vio_sigma_m:g} m/sqrt(m)"))
+            if str(args.config) and Path(args.config).exists():
+                info.append(("parameters", Path(args.config).name))
+            path = save_run_report(records, Path(out), title=f"{name}  -  Spotter, {args.mode}",
+                                   info=info, db_latlon=db_latlon_from_features(args.features), start=start,
+                                   wall_s=(time.perf_counter() - t_loop[0]) if t_loop[0] else None)
+            print(f"Report plot saved to {path}")
+        except Exception as e:                   # never lose the run because of the plot
+            import traceback
+            traceback.print_exc()
+            print(f"Could not write the report plot: {e}")
 
 
 def load_params(args):
