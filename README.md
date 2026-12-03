@@ -12,35 +12,116 @@ spotter/                  the package (pip install -e . --no-deps)
 │   └── add_netvlad.py    add NetVLAD global descriptors to existing database pickles
 ├── online/               Fig. 2 bottom: per-frame localization
 │   ├── engine.py         Spotter: cascaded retrieval -> LightGlue matching -> SQPnP   (to be split, see below)
-│   ├── tracker.py        sequential logic for live use: prior -> engine -> jump gate -> KF -> adaptive radius
+│   ├── tracker.py        sequential logic for live use: prior -> engine -> jump gate -> KF (+ VIO motion model) -> adaptive radius
+│   ├── live.py           the live runner: loads the database, runs the tracker (own process), opens the dev UI
 │   ├── runners.py        offline sequence runners (spotter_single_run / spotter_sequential_run)
 │   ├── kalman.py         2D Kalman filter + PnP-quality measurement noise
 │   └── gate.py           jump-gate acceptance test
-├── io/                   frames.py (V4L2 / recorded), gps.py (SensorServer), zed_sequence.py (recorded ZED dataset), utils.py
+├── io/                   frames.py (V4L2 / recorded), gps.py (SensorServer), vio.py (VIO poses), zed_sequence.py, utils.py
+├── devui/                dev UI (Dear ImGui): live view + F11 dockable panels (Camera, Trajectory, Playback, Data, Config)
+├── params.py             every tunable of the live runner: defaults, ranges, tooltips (-> config/spotter.yaml)
 ├── geo.py geometry.py    UTM / haversine, camera + 3D geometry helpers
 ├── metrics.py            APE / recall evaluation          viz.py   plotting helpers
 ├── netvlad.py            NetVLAD wrapper (needs modules/Hierarchical-Localization)
 └── paths.py              repo-relative locations (data/, modules/, config/) — nothing depends on the cwd
 apps/                     thin entry points: live.py, build_database.py
+vio/                      offline Sqrt-VINS replay tool (C++): recording -> VIO poses CSV (build steps below)
 experiments/              paper-only code (not part of the package)
 ├── run_zed.py            run Spotter / ZED baselines over the recorded sequences, save trajectories + maps
 ├── zed_dataset/          stats, GT annotator, coverage map, track viewer
 ├── evaluation/           eval.py (Table II aggregation), report, APE interpolation, trajectory plots
 ├── figures/              paper figures
 └── ablations/            grid search, GPS-off experiments
-config/  docs/            calibrations (ZED SN16094143.conf, Viture viture_luma_pro.json), api_keys.env(.example), paper PDF
-data/  modules/           NOT in git: databases + sequences; LightGlue, mapinmeters, Hierarchical-Localization,
-                          map-anything, lang_segment_anything
+config/  docs/            spotter.yaml (parameters), viture_luma_pro.json (camera), vio/ (VIO calibration),
+                          api_keys.env(.example), paper PDF
+data/  modules/           NOT in git: databases + poses; third-party code (LightGlue, Hierarchical-Localization,
+                          mapinmeters, map-anything, lang_segment_anything, sqrt_vins)
 ```
 
-## Run (from anywhere)
+## Installation on a new machine
+Tested on Ubuntu 22.04, Python 3.10, an NVIDIA GPU (RTX 4060, 8 GB). `data/`, `modules/` and the API key are not in
+git, so a fresh clone needs steps 2-4 below before anything runs.
+
+**1. Clone**
 ```bash
-source .venv/bin/activate
-python -m experiments.run_zed                  # Spotter on data/zed/<seq>  (edit MODEL / ZED_SEQ at the top)
-python apps/live.py --help                     # live camera / recorded-sequence replay
-source .venv-build/bin/activate                # offline build env (requirements-build.txt)
-python apps/build_database.py --help
+sudo apt install git python3-venv python3-dev
+git clone git@github.com:AntoniValls/Spotter.git && cd Spotter     # private repo: your GitHub access is needed
+git checkout develop                                               # the branch with the live runner and dev UI
 ```
+
+**2. Third-party code into `modules/`** (the commits used here; newer ones are untested)
+```bash
+mkdir -p modules && cd modules
+git clone https://github.com/cvg/LightGlue.git                 && git -C LightGlue checkout 5a650c4
+git clone https://github.com/cvg/Hierarchical-Localization.git && git -C Hierarchical-Localization checkout c13273b   # NetVLAD
+git clone https://github.com/gustavovelascoh/mapinmeters.git   && git -C mapinmeters checkout c872947                # map extents
+cd ..
+```
+Only for building databases (step 6): `map-anything` (facebookresearch/map-anything @ 3d10cf7) and
+`lang_segment_anything` (luca-medeiros/lang-segment-anything @ 918043e), cloned the same way into `modules/`.
+
+**3. Runtime environment** (`.venv`)
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126   # pick the cuXXX index for your driver
+pip install -r requirements.txt
+pip install -e modules/LightGlue          # SuperPoint + LightGlue (also installs kornia)
+pip install -e . --no-deps                # the spotter package itself
+python -c "import spotter, lightglue, imgui_bundle; print('ok')" && python apps/live.py --help
+```
+`requirements.txt` pins `imgui-bundle==1.5.2` (the newest release with a Python 3.10 wheel). Model weights
+(SuperPoint, LightGlue, NetVLAD) download on first use, so the first run needs internet.
+
+**4. Data** (not in git). Copy it from the machine where it was built, or rebuild it (step 6):
+```bash
+rsync -av user@old-machine:~/Documents/Spotter/data/ data/      # gsv_images/<area>/{features,images,...}, vio/*.csv, zed/
+```
+Recordings (e.g. Viture sequences with `frames.txt`, `img/`, `imu.txt`) live wherever you keep them; pass the folder
+with `--sequence`.
+
+**5. Run the live runner**
+```bash
+python apps/live.py --features data/gsv_images/<area>/features --mode gps_off \
+    --sequence <recording-dir> --start <lat>,<lon> [--vio data/vio/<recording>.csv]
+```
+`--start` is the true start position (GPS-free mode has no other way to know it). The window opens at once with the
+trajectory on OpenStreetMap and the camera; **F11** toggles the dockable dev UI (Camera, Trajectory, Playback, Data,
+and the Config panels), **Space** pauses, **.** steps one frame, **Esc** quits. `--no-display` runs headless with a
+text report (also what happens without a display). All parameters: `config/spotter.yaml` (see Config below). The GPS-free
+mode downloads the OSM road graph once and caches it in `data/osm_cache` (Overpass is flaky: it retries and falls back to
+a mirror; `--spatial-filter euclidean` avoids the download).
+
+The paper experiments are separate: `python -m experiments.run_zed` (edit `MODEL` / `ZED_SEQ` at the top; needs `data/zed/<seq>`).
+
+**6. Optional: build a database for a new area** (needs a Google Cloud key with Street View Static + Geocoding)
+```bash
+python3 -m venv .venv-build && source .venv-build/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+grep -v '^opencv-python$' requirements.txt | grep -v '^#' | pip install -r /dev/stdin
+pip install -e modules/LightGlue -e modules/map-anything -e modules/lang_segment_anything
+pip install -r requirements-build.txt && pip install -e . --no-deps
+cp config/api_keys.env.example config/api_keys.env      # then put GOOGLE_CLOUD_API_KEY=... in it
+python apps/build_database.py --area <name> --lat <lat> --lon <lon> --radius 0.15      # all three stages
+```
+Stages can run alone (`--download`, `--segment`, `--extract`; only `--download` needs `--lat/--lon`). If the GPU runs out
+of memory (MapAnything needs about 5 GB with SuperPoint and NetVLAD), run `--extract` as its own command.
+
+**7. Optional: VIO poses from a recording** (the motion model for GPS-free mode; builds the C++ tool in `vio/`)
+```bash
+sudo apt install build-essential cmake libeigen3-dev libopencv-dev libboost-system-dev libboost-filesystem-dev \
+                 libboost-thread-dev libboost-date-time-dev
+# the Sqrt-VINS estimator is third-party LGPL code, taken from SmartGaze3's vendor/ folder (it has the BgVio front end):
+mkdir -p modules/sqrt_vins && cp -r <SmartGaze3>/vendor/sqrt_vins/{ov_core,ov_srvins,LICENSE,ReadMe.md} modules/sqrt_vins/
+cmake -S vio -B vio/build && cmake --build vio/build -j
+vio/build/vio_replay <recording-dir> config/vio/estimator_config.yaml data/vio/<recording>.csv
+```
+The calibration in `config/vio/` is the `default` Viture glasses set from SmartGaze3; use the one of your glasses.
+
+**Troubleshooting**
+- *Out of GPU memory while building a database*: run `--extract` as its own command (see step 6).
+- *Overpass 502 "server at capacity"*: wait, or set `OVERPASS_URL=https://host/api,https://host2/api` (comma-separated mirrors).
+- *`pip` cannot find `imgui-bundle==1.5.2`*: it needs Python 3.10 on Linux x86-64; other setups need a newer build.
+- *The window does not open over ssh*: there is no display; use `--no-display`.
 
 ## Config
 - `config/spotter.yaml`: every tunable of the live runner (search radius, gate, Kalman, VIO, matching ...; `spotter/params.py` lists them with ranges and tooltips). Edit it, or change values live in the dev UI (Config menu) and press Save; command-line flags (`--radius`, `--prefilter-k`, `--vio-sigma`, `--spatial-filter`) override it. `--config` selects another file.
@@ -48,15 +129,11 @@ python apps/build_database.py --help
   `spotter.apikeys.get_api_key`. Currently `GOOGLE_CLOUD_API_KEY` (Street View Static + Geocoding, used by the DB build).
 - `config/viture_luma_pro.json`: Viture camera intrinsics + radtan distortion (from the Kalibr calibration in SmartGaze3).
 
-## Environments
-- `.venv` — runtime: `requirements.txt` (+ `pip install -e . --no-deps`)
-- `.venv-build` — offline DB build: adds MapAnything + LangSAM, see `requirements-build.txt`
-
 ## Status
 - [x] Pruned to Spotter + the self-recorded ZED dataset (baselines, ORC/MGL/Mapillary removed; see b8d9868)
 - [x] ZED SDK removed; recorded ZED data is read from CSV + PNG (`spotter/io/zed_sequence.py`)
 - [x] Restructured to the Fig. 2 layout (mechanical move: no function bodies changed)
-- [x] Live runner written (`apps/live.py`) — untested end-to-end
+- [x] Live runner + dev UI (`apps/live.py`), run end-to-end on a recorded Viture sequence with the Mataro database
 - [ ] Parity run on a recorded sequence, `gps_on` and `gps_off` (needs `data/`) -> save as golden reference
 - [ ] Split `online/engine.py` into `database/`, `retrieval.py`, `matching.py`, `pose.py`, `engine.py`
 - [ ] Unify `online/runners.py` and `online/tracker.py` into one sequential tracker
