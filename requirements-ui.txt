@@ -1,6 +1,7 @@
 # Dev UI window of apps/live.py (Dear ImGui with docking). Optional: without it the runner falls back to the headless
 # text report. Kept apart from requirements.txt so that a failure here cannot block the rest of the install.
 #
-# 1.5.2 has prebuilt wheels for Linux x86-64 with Python 3.10, 3.11 and 3.12 (not 3.13, not ARM): the panels are written
-# against its API (ImGui 1.90). Newer imgui-bundle releases change the font and style API and are untested.
+# 1.5.2 has prebuilt wheels for Linux x86-64 with Python 3.10, 3.11 and 3.12. Elsewhere pip compiles it (slow; needs cmake and the
+# X11 development packages: reported working on a Jetson Orin, see the README). The panels are written against its API (ImGui 1.90):
+# newer imgui-bundle releases change the font and style API and are untested.
 imgui-bundle==1.5.2

@@ -67,7 +67,7 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
 pip install -r requirements.txt
 pip install -e modules/LightGlue          # SuperPoint + LightGlue (also installs kornia)
 pip install -e . --no-deps                # the spotter package itself
-pip install -r requirements-ui.txt        # the dev UI window (imgui-bundle 1.5.2); needs Linux x86-64, Python 3.10-3.12
+pip install -r requirements-ui.txt        # the dev UI window (imgui-bundle 1.5.2): a wheel on Linux x86-64 + Python 3.10-3.12, built from source elsewhere (Jetson: see below)
 python -c "import spotter, lightglue; print('core ok')" && python apps/live.py --help
 python -c "import imgui_bundle; print('dev UI ok')"
 ```
@@ -119,11 +119,51 @@ vio/build/vio_replay <recording-dir> config/vio/estimator_config.yaml data/vio/<
 ```
 The calibration in `config/vio/` is the `default` Viture glasses set from SmartGaze3; use the one of your glasses.
 
+### Jetson Orin (aarch64): what is different
+Reported working on an Orin with **JetPack 7.2** (`/etc/nv_tegra_release` says `R39`), Ubuntu 24.04, CUDA 13.2, Python 3.12, headless
+over ssh at about 5-6 FPS, and with the dev UI window built from source (see below). `./run_mataro.sh` at the repo root runs the Mataro
+recording GPS-free; edit its recording path if yours differs.
+Steps 1-3 and 5 above apply; these differ:
+
+- **PyTorch must be the build for the Orin.** The generic wheel (`torch ...+cu126`) starts with the warning *"No published PyTorch CUDA
+  builds ... support this GPU"* and, worse, **SuperPoint returns 0 keypoints on the GPU** with no error, so the run later crashes in LightGlue
+  (`IndexError: max(): Expected reduction dim 1 to have non-zero size`). On JetPack 7.2 (CUDA 13.2) a community guide
+  ([field notes](https://github.com/iuliaferoli/jetson-jp7.2-install), not official) uses the `cu132` index:
+  ```bash
+  export CUDA_HOME=/usr/local/cuda-13.2 PATH=/usr/local/cuda-13.2/bin:$PATH LD_LIBRARY_PATH=/usr/local/cuda-13.2/lib64:$LD_LIBRARY_PATH
+  pip uninstall -y torch torchvision torchaudio && pip cache purge
+  pip install --pre torch       --extra-index-url https://download.pytorch.org/whl/cu132
+  pip install --pre torchvision --extra-index-url https://download.pytorch.org/whl/cu132
+  python -c "import torch; x=torch.randn(1024,1024,device='cuda'); print(torch.__version__, torch.cuda.get_device_capability(0), (x@x).sum())"
+  ```
+  That check must print `+cu132`, `(8, 7)` and a number, with no warning (`torch.cuda.is_available()` alone proves nothing). After it,
+  SuperPoint gives about the same number of keypoints on `cuda` as on `cpu`. A later `pip install -r requirements.txt` can replace this build
+  with the generic one; re-check `torch.__version__`. If `import torch` reports a missing `libnvpl` or `libcudss`, the guide installs them from
+  NVIDIA's apt repo. For JetPack 6 (`R36`) the route differs (Python 3.10, NVIDIA's `jp6/cu126` index): not tried here.
+- **NetVLAD weights may not download.** `cvg-data.inf.ethz.ch` can time out from the board (`TimeoutError` while loading
+  `VGG16-NetVLAD-Pitts30K`). Copy the file from a machine that has it (555 MB):
+  ```bash
+  ssh nvidia@<jetson> "mkdir -p ~/.cache/torch/hub/netvlad"
+  scp ~/.cache/torch/hub/netvlad/VGG16-NetVLAD-Pitts30K.mat nvidia@<jetson>:~/.cache/torch/hub/netvlad/
+  ```
+- **The dev UI window builds from source on the Orin, and works.** `imgui-bundle` 1.5.2 has no aarch64 wheel, so
+  `pip install -r requirements-ui.txt` compiles it, and stops at *"Xinerama headers not found"* until the X11 development packages are installed:
+  ```bash
+  sudo apt install libxinerama-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev
+  CMAKE_BUILD_PARALLEL_LEVEL=2 nohup pip install -v -r requirements-ui.txt > ui_build.log 2>&1 &   # detached: survives an ssh drop
+  tail -f ui_build.log
+  ```
+  The compile is slow (the last stage is link-time optimization, eight `lto1-ltrans` processes using all cores; on a 16 GB board memory stayed
+  below 5 GB) and prints nothing in pip's normal output, so use `-v` and do not interrupt it. The window needs the board's screen: from ssh run
+  `DISPLAY=:0 ./run_mataro.sh`. Without the package the runner still works: it prints the text report (`--no-display`, the default over ssh).
+- **Paths:** write `~/Documents/...` with the slash; `~Documents/...` is not expanded by the shell.
+
 **Troubleshooting**
 - *Out of GPU memory while building a database*: run `--extract` as its own command (see step 6).
 - *Overpass 502 "server at capacity"*: wait, or set `OVERPASS_URL=https://host/api,https://host2/api` (comma-separated mirrors).
 - *`pip install -r requirements-ui.txt` fails*: `imgui-bundle==1.5.2` has wheels only for Linux x86-64 with Python 3.10-3.12 (check
-  `python --version` and `uname -m`). Everything else works without it, headless.
+  `python --version` and `uname -m`); on other platforms pip compiles it and needs the X11 development packages (Jetson: see the section above).
+  Everything else works without it, headless.
 - *The window does not open over ssh*: there is no display; use `--no-display`.
 
 ## Config
