@@ -345,6 +345,12 @@ def main():
     if use_ui and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
         print("No display found: running headless (text report).")
         use_ui = False
+    if use_ui:
+        try:
+            import spotter.devui.app  # noqa: F401  (pulls in imgui-bundle)
+        except ImportError as e:
+            print(f"Dev UI not available ({e}); running headless. To get the window: pip install -r requirements-ui.txt")
+            use_ui = False
     if not use_ui:
         print("Running - Ctrl-C to stop.")
         run_tracker(args, None, params.to_dict())

@@ -67,10 +67,12 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
 pip install -r requirements.txt
 pip install -e modules/LightGlue          # SuperPoint + LightGlue (also installs kornia)
 pip install -e . --no-deps                # the spotter package itself
-python -c "import spotter, lightglue, imgui_bundle; print('ok')" && python apps/live.py --help
+pip install -r requirements-ui.txt        # the dev UI window (imgui-bundle 1.5.2); needs Linux x86-64, Python 3.10-3.12
+python -c "import spotter, lightglue; print('core ok')" && python apps/live.py --help
+python -c "import imgui_bundle; print('dev UI ok')"
 ```
-`requirements.txt` pins `imgui-bundle==1.5.2` (the newest release with a Python 3.10 wheel). Model weights
-(SuperPoint, LightGlue, NetVLAD) download on first use, so the first run needs internet.
+If the last line fails, the runner still works: it falls back to the headless text report (`--no-display`) until the UI
+package installs. Model weights (SuperPoint, LightGlue, NetVLAD) download on first use, so the first run needs internet.
 
 **4. Data** (not in git). Copy it from the machine where it was built, or rebuild it (step 6):
 ```bash
@@ -120,7 +122,8 @@ The calibration in `config/vio/` is the `default` Viture glasses set from SmartG
 **Troubleshooting**
 - *Out of GPU memory while building a database*: run `--extract` as its own command (see step 6).
 - *Overpass 502 "server at capacity"*: wait, or set `OVERPASS_URL=https://host/api,https://host2/api` (comma-separated mirrors).
-- *`pip` cannot find `imgui-bundle==1.5.2`*: it needs Python 3.10 on Linux x86-64; other setups need a newer build.
+- *`pip install -r requirements-ui.txt` fails*: `imgui-bundle==1.5.2` has wheels only for Linux x86-64 with Python 3.10-3.12 (check
+  `python --version` and `uname -m`). Everything else works without it, headless.
 - *The window does not open over ssh*: there is no display; use `--no-display`.
 
 ## Config
